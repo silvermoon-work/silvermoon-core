@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { test } from "node:test";
+import Ajv from "ajv";
 import * as api from "@silvermoon-ai/core";
 import type {
   Action,
@@ -13,6 +14,21 @@ import type {
 } from "@silvermoon-ai/core";
 
 const squad = "/squads/example";
+const schema = JSON.parse(
+  readFileSync(
+    new URL("../../core-protocol/schema.json", import.meta.url),
+    "utf8",
+  ),
+) as { $id: string };
+const validator = new Ajv({ inlineRefs: false });
+validator.addSchema(schema);
+function matchesSchema(name: string, result: unknown) {
+  assert.equal(
+    validator.validate(`${schema.$id}#/definitions/${name}`, result),
+    true,
+    validator.errorsText(),
+  );
+}
 const generation = "11111111-1111-4111-8111-111111111111";
 const initial = { generation, name: "test", description: "", rev: 0 };
 const auth = {
@@ -51,7 +67,7 @@ function fixture(meta: Squad = initial) {
       cid,
       Buffer.from(typeof data === "string" ? data : JSON.stringify(data)),
     );
-    tree.set(`${squad}/${path}`, cid);
+    heads.get(head)!.set(`${squad}/${path}`, cid);
   }
   seed("squad.json", meta);
   seed("assets/raw", "ab");
@@ -104,6 +120,9 @@ function fixture(meta: Squad = initial) {
         calls.commits++;
         if (calls.conflict) {
           calls.conflict = false;
+          const prior = head;
+          head = "bchanged";
+          heads.set(head, new Map(heads.get(prior)));
           seed("squad.json", {
             ...initial,
             rev: 10,
@@ -111,8 +130,6 @@ function fixture(meta: Squad = initial) {
               ? "22222222-2222-4222-8222-222222222222"
               : generation,
           });
-          head = "bchanged";
-          heads.set(head, new Map(tree));
         }
         if (expectedHead !== head) throw failure("content.headConflict");
         const next = new Map(heads.get(head));
@@ -150,6 +167,108 @@ function fixture(meta: Squad = initial) {
   const core = new api.SilvermoonCore({ host, squad });
   return { core, calls, tree, seed, host };
 }
+
+await test("public collection queries and changed file CIDs reflect their own step", async () => {
+  const { core, calls } = fixture();
+  const results = await core.batch({
+    ...auth,
+    operations: [
+      write({ type: "bulletin.post", text: "one" }),
+      read({ type: "bulletin.get", bulletinId: "bul-1" }),
+      write({ type: "tag.create", tagId: "x" }),
+      read({ type: "tag.get", tagId: "x" }),
+      read({ type: "stat", path: "squad.json" }),
+      read({ type: "list", path: "" }),
+      write(create),
+      read({ type: "task.stage.list", taskId: "a" }),
+      write(insert),
+      read({ type: "task.stage.list", taskId: "a" }),
+    ],
+  });
+  assert.deepEqual(results[0], { id: "bul-1", text: "one", atRev: 1 });
+  assert.deepEqual(results[1], { id: "x", description: "", taskIds: [] });
+  const stat = results[2],
+    page = results[3];
+  assert(stat && "cid" in stat && page && "next" in page);
+  assert.notEqual(stat.cid, "bf");
+  assert.equal(page.entries.at(-1)?.cid, stat.cid);
+  assert.deepEqual(results[4], []);
+  assert.deepEqual(results[5], [
+    await core.query({ type: "task.stage.get", ...stage }),
+  ]);
+  assert.equal(calls.commits, 1);
+  await assert.rejects(
+    core.batch({
+      ...auth,
+      operations: [
+        write({ type: "task.setTitle", taskId: "a", title: "new" }),
+        read({ type: "stat", path: "tasks" }),
+      ],
+    }),
+    { code: "STORAGE_ERROR", index: 1 },
+  );
+  assert.equal(calls.commits, 1);
+});
+await test("bad index, missing parents, unsafe identities, bounded retries and storage failures", async () => {
+  const { host, core, seed, calls } = fixture();
+  for (const path of ["", "/", "/a/../b", "/a//b", "a"])
+    assert.throws(() => new api.SilvermoonCore({ squad: path, host }), {
+      code: "INVALID_ARGUMENT",
+    });
+  for (const actor of [
+    { kind: "user", keyId: "u" },
+    { kind: "worker", role: "bad role" },
+  ])
+    await assert.rejects(
+      core.apply({ ...auth, actor, action: create } as Apply),
+      { code: "INVALID_ARGUMENT" },
+    );
+  await assert.rejects(
+    core.batch({
+      ...auth,
+      operations: [
+        write(create),
+        read({ type: "task.stage.gate.list", ...stage }),
+      ],
+    }),
+    { code: "NOT_FOUND", index: 1 },
+  );
+  await assert.rejects(
+    core.batch({
+      ...auth,
+      operations: [
+        write(create),
+        write({ type: "task.activate", taskId: "a" }),
+      ],
+    }),
+    { code: "INVALID_STATE", index: 1 },
+  );
+  assert.equal(calls.commits, 0);
+  seed("squad.json", { ...initial, tasks: ["a"] });
+  await assert.rejects(core.query({ type: "task.get", taskId: "a" }), {
+    code: "CORRUPT_STATE",
+  });
+  seed("squad.json", initial);
+  let commits = 0;
+  host.content.commit = () => {
+    commits++;
+    throw failure("content.pathConflict");
+  };
+  await assert.rejects(core.apply({ ...auth, action: create }), {
+    code: "CONFLICT",
+  });
+  assert.equal(commits, 3);
+  host.content.commit = () => {
+    throw failure("content.incomplete");
+  };
+  await assert.rejects(core.apply({ ...auth, action: create }), {
+    code: "STORAGE_ERROR",
+  });
+  host.content.snapshot = () => {
+    throw new Error("offline");
+  };
+  await assert.rejects(core.query(get), { code: "STORAGE_ERROR" });
+});
 type Vector = {
   name: string;
   initial: Squad;
@@ -166,7 +285,7 @@ const vectors = JSON.parse(
   ),
 ) as Vector[];
 for (const v of vectors)
-  test(v.name, async () => {
+  await test(v.name, async () => {
     const { core, calls } = fixture(v.initial);
     const result = core[v.method](v.params as never);
     if (v.error) {
@@ -181,7 +300,7 @@ for (const v of vectors)
     for (const type of ["task.list", "tag.list", "bulletin.list"] as const)
       assert.deepEqual(await core.query({ type }), []);
   });
-test("pinned L1 reads, pagination, isolation and missing paths", async () => {
+await test("pinned L1 reads, pagination, isolation and missing paths", async () => {
   const { core, calls } = fixture();
   const [stat, first, last, raw] = await core.batch({
     operations: [
@@ -223,7 +342,7 @@ test("pinned L1 reads, pagination, isolation and missing paths", async () => {
       code: "INVALID_ARGUMENT",
     });
 });
-test("whole batch retries discard earlier answers, never cross generations or replay unknown commits", async () => {
+await test("whole batch retries discard earlier answers, never cross generations or replay unknown commits", async () => {
   const { core, calls } = fixture();
   calls.conflict = true;
   assert.deepEqual(
@@ -253,7 +372,7 @@ test("whole batch retries discard earlier answers, never cross generations or re
     { id: "bul-12", text: "ok", atRev: 12 },
   ]);
 });
-test("independent concurrent overlays cannot lose a write", async () => {
+await test("independent concurrent overlays cannot lose a write", async () => {
   const { core } = fixture();
   await Promise.all(
     ["z", "a"].map((tagId) =>
@@ -266,7 +385,7 @@ test("independent concurrent overlays cannot lose a write", async () => {
   );
   assert.equal((await core.query(get)).rev, 2);
 });
-test("read own writes and freeze nested answers; sparse task access", async () => {
+await test("read own writes and freeze nested answers; sparse task access", async () => {
   const { core, calls } = fixture();
   const [before, after, raw] = await core.batch({
     ...auth,
@@ -314,7 +433,7 @@ test("read own writes and freeze nested answers; sparse task access", async () =
     { code: "NOT_FOUND" },
   );
 });
-test("exact input, trusted identity, damaged storage and overflow", async () => {
+await test("exact input, trusted identity, damaged storage and overflow", async () => {
   const { core, host, calls, seed } = fixture();
   for (const operations of [
     [],
@@ -362,7 +481,7 @@ test("exact input, trusted identity, damaged storage and overflow", async () => 
   });
   assert.equal(calls.commits, 0);
 });
-test("verify frozen content and role, project attestations, propagate ledger consensus", async () => {
+await test("verify frozen content and role, project attestations, propagate ledger consensus", async () => {
   const { core, tree } = fixture();
   const review = { kind: "review", id: "qa", reviewer: "dev" } as const;
   tree.set(`${squad}/tasks/a/stages/s/sub-9`, digest);
@@ -423,6 +542,10 @@ test("verify frozen content and role, project attestations, propagate ledger con
     artifactDigest: digest,
   } as const;
   await assert.rejects(
+    core.apply({ ...worker, action: { ...action, expectedTaskRev: 0 } }),
+    { code: "STALE" },
+  );
+  await assert.rejects(
     core.apply({
       ...worker,
       action: { ...action, artifactDigest: digest.replace("bei", "kei") },
@@ -474,4 +597,78 @@ test("verify frozen content and role, project attestations, propagate ledger con
     (await core.query({ type: "task.list" })).map((t) => t.status),
     ["completed", "closed"],
   );
+  matchesSchema("task.listResult", await core.query({ type: "task.list" }));
+});
+
+async function proposed() {
+  const { core, tree, seed } = fixture();
+  const artifactPath = "tasks/a/stages/s/sub-7";
+  tree.set(`${squad}/${artifactPath}`, digest);
+  const gate = {
+    type: "task.stage.gate.add",
+    ...stage,
+    gate: {
+      id: "ci",
+      kind: "check",
+      bundlePath: "assets/contract",
+      bundleDigest: digest,
+      params: {},
+    },
+  } as const;
+  await core.batch({
+    ...auth,
+    operations: [
+      write(create),
+      write({ type: "task.setTitle", taskId: "a", title: "ok" }),
+      write(insert),
+      write(gate),
+      write({
+        ...gate,
+        gate: { id: "review", kind: "review", reviewer: "user" },
+      }),
+      write({ type: "task.activate", taskId: "a" }),
+    ],
+  });
+  await core.apply({
+    ...worker,
+    action: {
+      type: "task.stage.submission.propose",
+      ...stage,
+      expectedTaskRev: 5,
+      artifactPath,
+      artifactDigest: digest,
+      summary: "evidence",
+    },
+  });
+  const action = {
+    type: "task.stage.submission.check",
+    ...stage,
+    submissionId: 7,
+    gateId: "ci",
+    decision: "pass",
+  } as const;
+  return { core, action, seed, artifactPath };
+}
+await test("check requires its actor and exact frozen inputs", async () => {
+  const { core, action, seed, artifactPath } = await proposed();
+  await assert.rejects(core.apply({ ...worker, action }), {
+    code: "FORBIDDEN",
+  });
+  const check = { ...auth, actor: { kind: "check" }, action } as const;
+  seed(artifactPath, "replaced");
+  await assert.rejects(core.apply(check), { code: "CORRUPT_STATE" });
+});
+await test("removing the last pending gate preserves a successful check", async () => {
+  const { core, action } = await proposed();
+  await core.apply({ ...auth, actor: { kind: "check" }, action });
+  await core.apply({
+    ...auth,
+    action: { type: "task.stage.gate.remove", ...stage, gateId: "review" },
+  });
+  const task = await core.query({ type: "task.get", taskId: "a" });
+  matchesSchema("Task", task);
+  assert.equal(task.status, "completed");
+  assert.deepEqual(task.stages[0]?.submissions[0]?.attestations, {
+    ci: { decision: "pass" },
+  });
 });

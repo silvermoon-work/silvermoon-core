@@ -81,17 +81,17 @@ type Actions = {
   "task.stage.remove": StageKey;
   "task.stage.setContract": StageKey & Contract;
   "task.stage.setProposer": StageKey & { proposer: string };
-  "task.stage.addGate": StageKey & { gate: Gate };
-  "task.stage.removeGate": StageKey & { gateId: string };
+  "task.stage.gate.add": StageKey & { gate: Gate };
+  "task.stage.gate.remove": StageKey & { gateId: string };
   "task.stage.reopen": StageKey & { reason: string };
-  "task.submission.propose": StageKey & {
+  "task.stage.submission.propose": StageKey & {
     artifactPath: string;
     artifactDigest: string;
     summary: string;
     expectedTaskRev: Rev;
   };
-  "task.submission.review": VoteKey & Review;
-  "task.submission.check": VoteKey & Check;
+  "task.stage.submission.review": VoteKey & Review;
+  "task.stage.submission.check": VoteKey & Check;
 };
 export type Action = {
   [K in keyof Actions]: { type: K } & Actions[K];

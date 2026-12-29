@@ -69,7 +69,7 @@ function work(
   if (submissionId === null)
     return [
       {
-        type: "task.submission.propose",
+        type: "task.stage.submission.propose",
         stageId,
         proposer: stage.proposer,
         expectedTaskRev: task.rev,
@@ -80,7 +80,7 @@ function work(
     if (status !== "pending") continue;
     if (gate.kind === "review")
       actions.push({
-        type: "task.submission.review",
+        type: "task.stage.submission.review",
         stageId,
         submissionId,
         gateId,
@@ -89,7 +89,7 @@ function work(
       });
     else if (gate.kind === "check")
       actions.push({
-        type: "task.submission.check",
+        type: "task.stage.submission.check",
         stageId,
         submissionId,
         gateId,
@@ -137,7 +137,7 @@ export function query(
         stageId: selected?.id ?? null,
         submissionId: selected?.activeSubmissionId ?? null,
         andon: task.andon,
-        canPropose: actions[0]?.type === "task.submission.propose",
+        canPropose: actions[0]?.type === "task.stage.submission.propose",
         gates,
         stages: task.stages.map((st) => phase(st, selected)),
         actions,
@@ -200,13 +200,13 @@ export type GateProjection = {
 };
 export type WorkItem =
   | {
-      type: "task.submission.propose";
+      type: "task.stage.submission.propose";
       stageId: string;
       proposer: string;
       expectedTaskRev: number;
     }
   | {
-      type: "task.submission.review";
+      type: "task.stage.submission.review";
       stageId: string;
       submissionId: number;
       gateId: string;
@@ -214,7 +214,7 @@ export type WorkItem =
       via: "user-proxy" | "role";
     }
   | {
-      type: "task.submission.check";
+      type: "task.stage.submission.check";
       stageId: string;
       submissionId: number;
       gateId: string;

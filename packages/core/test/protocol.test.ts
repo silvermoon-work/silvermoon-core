@@ -13,7 +13,7 @@ import {
   encodeWrite,
   initial,
   query,
-} from "@silvermoon-ai/core";
+} from "../dist/internal.js";
 import type {
   Action,
   Actor,
@@ -22,7 +22,7 @@ import type {
   Result,
   State,
   Write,
-} from "@silvermoon-ai/core";
+} from "../dist/internal.js";
 
 const generation = "00000000-0000-4000-8000-000000000001";
 const older = "00000000-0000-4000-8000-000000000002";
@@ -83,7 +83,7 @@ function withGates(gates: readonly Gate[] = [], second = false): State {
       insert,
       ...(second ? [{ ...insert, stageId: "tail" }] : []),
       ...gates.map(
-        (gate) => ({ type: "task.stage.addGate", ...stage, gate }) as const,
+        (gate) => ({ type: "task.stage.gate.add", ...stage, gate }) as const,
       ),
       { type: "task.activate", taskId: "a" },
     ],
@@ -95,7 +95,7 @@ function propose(s: State): State {
   return step(
     s,
     {
-      type: "task.submission.propose",
+      type: "task.stage.submission.propose",
       ...stage,
       artifactDigest: cid,
       summary: "",
@@ -164,7 +164,7 @@ void test("strict JSON parser: first lexical error, escaped duplicate keys, and 
 
 void test("canonical codecs preserve Unicode, array order, history, and arbitrary safe params keys", () => {
   const request = write({
-    type: "task.stage.addGate",
+    type: "task.stage.gate.add",
     ...stage,
     gate: {
       ...check,
@@ -198,7 +198,7 @@ void test("canonical codecs preserve Unicode, array order, history, and arbitrar
   const failed = step(
     live,
     {
-      type: "task.submission.check",
+      type: "task.stage.submission.check",
       ...stage,
       gateId: "ci",
       submissionId: live.squad.rev,
@@ -249,7 +249,7 @@ void test("objects reject accessors, array holes and non-JSON members without ex
     code(
       encodeWrite(
         write({
-          type: "task.stage.addGate",
+          type: "task.stage.gate.add",
           ...stage,
           gate: { ...check, params: params as never },
         }),
@@ -260,7 +260,7 @@ void test("objects reject accessors, array holes and non-JSON members without ex
     code(
       encodeWrite(
         write({
-          type: "task.stage.addGate",
+          type: "task.stage.gate.add",
           ...stage,
           gate: { ...check, params },
         }),
@@ -274,7 +274,7 @@ void test("objects reject accessors, array holes and non-JSON members without ex
     path: "/action/bad~1~0",
   });
   const duplicate =
-    '{"type":"task.stage.addGate","taskId":"a","stageId":"s","gate":' +
+    '{"type":"task.stage.gate.add","taskId":"a","stageId":"s","gate":' +
     JSON.stringify(check).replace(
       '"params":{}',
       '"params":{"x":0,"\\u0078":1}',
@@ -327,7 +327,7 @@ void test("wire values and action rejection order are independent of write permi
         contractPath: path,
       },
       {
-        type: "task.stage.addGate",
+        type: "task.stage.gate.add",
         ...stage,
         gate: { ...check, bundlePath: path },
       },
@@ -387,7 +387,7 @@ void test("wire values and action rejection order are independent of write permi
       apply(
         s,
         write({
-          type: "task.stage.addGate",
+          type: "task.stage.gate.add",
           ...stage,
           gate: {
             kind: "ledger",
@@ -401,7 +401,7 @@ void test("wire values and action rejection order are independent of write permi
       "INVALID_VALUE",
     );
   const proxy = {
-    type: "task.submission.review",
+    type: "task.stage.submission.review",
     ...stage,
     submissionId: 1,
     gateId: "user",
@@ -514,7 +514,7 @@ void test("task/stage work items are projections, not permission tokens; history
   const q = (snapshot: State, stageId = "s") =>
     value(query(snapshot, { type: "stage", taskId: "a", stageId }));
   const proposeWork = {
-    type: "task.submission.propose",
+    type: "task.stage.submission.propose",
     stageId: "s",
     expectedTaskRev: s.tasks[0]!.rev,
     proposer: "dev",
@@ -541,7 +541,7 @@ void test("task/stage work items are projections, not permission tokens; history
   const reviewed = step(
     live,
     {
-      type: "task.submission.review",
+      type: "task.stage.submission.review",
       ...stage,
       submissionId: sid,
       gateId: "dev",
@@ -552,7 +552,7 @@ void test("task/stage work items are projections, not permission tokens; history
   );
   const expected = [
     {
-      type: "task.submission.review",
+      type: "task.stage.submission.review",
       stageId: "s",
       submissionId: sid,
       gateId: "user",
@@ -560,7 +560,7 @@ void test("task/stage work items are projections, not permission tokens; history
       via: "user-proxy",
     },
     {
-      type: "task.submission.check",
+      type: "task.stage.submission.check",
       stageId: "s",
       submissionId: sid,
       gateId: "ci",
@@ -601,7 +601,7 @@ void test("task/stage work items are projections, not permission tokens; history
   const checked = step(
     closed,
     {
-      type: "task.submission.check",
+      type: "task.stage.submission.check",
       ...stage,
       submissionId: sid,
       gateId: "ci",
@@ -613,7 +613,7 @@ void test("task/stage work items are projections, not permission tokens; history
   assert.deepEqual(q(checked).actions, expected.slice(0, 1));
   assert.deepEqual(q(checked).pendingGateIds, ["user"]);
   const deleted = step(closed, {
-    type: "task.stage.removeGate",
+    type: "task.stage.gate.remove",
     ...stage,
     gateId: "dev",
   });
@@ -628,7 +628,7 @@ void test("task/stage work items are projections, not permission tokens; history
   const failed = step(
     deleted,
     {
-      type: "task.submission.check",
+      type: "task.stage.submission.check",
       ...stage,
       submissionId: sid,
       gateId: "ci",
@@ -768,7 +768,7 @@ void test("loaded histories respect invalidation, Andon and successor revision b
   const sid = live.squad.rev;
   const checker = { kind: "check" } as const;
   const pass = {
-    type: "task.submission.check",
+    type: "task.stage.submission.check",
     ...stage,
     submissionId: sid,
     gateId: "ci",
@@ -897,7 +897,7 @@ void test("loaded histories respect invalidation, Andon and successor revision b
     reason: "downstream",
   });
   const removedGate = step(laterEdit, {
-    type: "task.stage.removeGate",
+    type: "task.stage.gate.remove",
     ...stage,
     gateId: "ci",
   });
@@ -928,7 +928,7 @@ void test("loaded histories respect invalidation, Andon and successor revision b
 });
 
 void test("deep JSON params do not consume the call stack", () => {
-  const request = write({ type: "task.stage.addGate", ...stage, gate: check });
+  const request = write({ type: "task.stage.gate.add", ...stage, gate: check });
   const nest = "[".repeat(8000) + "0" + "]".repeat(8000);
   const raw = JSON.stringify(request).replace(
     '"params":{}',
@@ -954,7 +954,7 @@ void test("reverse-order Ledger propagation and loading long histories keep thei
       { type: "task.setTitle", taskId, title: taskId },
       { ...insert, taskId },
       {
-        type: "task.stage.addGate",
+        type: "task.stage.gate.add",
         taskId,
         stageId: "s",
         gate: {
@@ -977,7 +977,7 @@ void test("reverse-order Ledger propagation and loading long histories keep thei
     ...envelope,
     actor: worker,
     actions: ready.state.tasks.slice(0, -1).map((t, i) => ({
-      type: "task.submission.propose",
+      type: "task.stage.submission.propose",
       taskId: t.id,
       stageId: "s",
       expectedTaskRev: t.rev,
@@ -1011,7 +1011,7 @@ void test("reverse-order Ledger propagation and loading long histories keep thei
     history = step(
       history,
       {
-        type: "task.submission.check",
+        type: "task.stage.submission.check",
         ...stage,
         submissionId: history.squad.rev,
         gateId: "ci",

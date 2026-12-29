@@ -3,11 +3,12 @@
 本仓库维护两个面向 npm 公开分发的包，不包含 CLI 或 Runner。根工作区保持私有。
 配置[发布工作流](CONTRIBUTING.md#发布前置条件)不代表版本已经发布。GitHub 仓库仍为私有。
 
-- [@silvermoon-ai/core](packages/core/README.md)：基于 Squad 快照进行确定性裁决、查询和编解码。
+- [@silvermoon-ai/core](packages/core/README.md)：通过注入的 IPAB Host
+  WorkbenchClient 读取 Squad 快照、执行裁决与原子提交。
 - [@silvermoon-ai/core-protocol](packages/core-protocol/README.md)：进程内 JSON
   ABI、Schema 和一致性向量。
 
-协议测试检查 Schema 和向量，不代表 Core 已实现协议中的全部接口。
+协议测试检查 Schema 和向量，Core 测试还将向量直接送入公开的进程内接口并检查最终状态。
 
 ## 跨仓使用
 

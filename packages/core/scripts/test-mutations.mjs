@@ -33,12 +33,12 @@ const cases = [
   [
     "review(reject)",
     [vote('if (a.decision === "fail") t!.rev = rev;')],
-    "task.submission.review(reject) task.rev",
+    "task.stage.submission.review(reject) task.rev",
   ],
   [
     "check(fail)",
     [vote('if (a.decision === "reject") t!.rev = rev;')],
-    "task.submission.check(fail) task.rev",
+    "task.stage.submission.check(fail) task.rev",
   ],
   ["combined", [desc, vote("")], "task.setDescription task.rev"],
 ];
