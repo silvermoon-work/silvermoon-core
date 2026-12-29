@@ -1,9 +1,24 @@
 {
-  "name": "@silvermoon-work/silvermoon-core",
+  "name": "@silvermoon-ai/core",
   "version": "0.1.0",
-  "private": true,
+  "private": false,
+  "description": "Deterministic Silvermoon Squad state transitions, queries and JSON codecs.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/silvermoon-work/silvermoon-core.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://github.com/silvermoon-work/silvermoon-core/tree/main/packages/core#readme",
+  "bugs": {
+    "url": "https://github.com/silvermoon-work/silvermoon-core/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "types": "./dist/index.d.ts",
   "engines": {
     "node": "^22.15.0 || >=23.5.0"
   },
@@ -25,6 +40,8 @@
     "format-check": "node scripts/format-check.mjs",
     "lint": "node scripts/lint.mjs",
     "lint-package": "node scripts/lint-package.mjs",
+    "prepack": "node scripts/prepack.mjs",
+    "prepublishOnly": "node scripts/prepublishOnly.mjs",
     "test": "node scripts/test.mjs",
     "test-coverage": "node scripts/test-coverage.mjs",
     "test-mutations": "node scripts/test-mutations.mjs",

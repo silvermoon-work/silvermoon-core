@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 
 for (const name of [
   "check-core",
+  "check-protocol",
   "typecheck",
   "lint",
   "format-check",

@@ -1,5 +1,17 @@
 # Silvermoon Core ABI 0.1.0
 
+`@silvermoon-ai/core-protocol` 提供 ESM 和 TypeScript 声明：
+
+```js
+import { schema, vectors } from "@silvermoon-ai/core-protocol";
+console.log(schema.$id, vectors.length);
+```
+
+也可分别读取 `@silvermoon-ai/core-protocol/schema.json` 和
+`@silvermoon-ai/core-protocol/vectors.json`。Node.js 直接导入 JSON
+时使用 `with { type: "json" }`，TypeScript 使用 `NodeNext` 和
+`resolveJsonModule`。
+
 本包定义语言无关的进程内调用契约，不包含状态机实现、RPC 服务或 IPAB 客户端。
 实现声明支持的 ABI 版本。每个实例绑定一个 Squad 和一个 Host 连接；方法参数不重复传入
 Squad、根 CID、版本、方法名或请求 ID。不同实例可以共享 Host。

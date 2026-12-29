@@ -11,7 +11,7 @@ import {
   encodeBatch,
   decodeQuery,
   encodeQuery,
-} from "@silvermoon-work/silvermoon-core";
+} from "@silvermoon-ai/core";
 import type {
   Action,
   Answer,
@@ -20,7 +20,7 @@ import type {
   Result,
   State,
   Write,
-} from "@silvermoon-work/silvermoon-core";
+} from "@silvermoon-ai/core";
 
 function unwrap<T>(r: Result<T>): T {
   if (!r.ok) throw new Error(JSON.stringify(r));
@@ -93,7 +93,7 @@ try {
     else Reflect.deleteProperty(globalThis, key);
   }
 }
-const hidden = "@silvermoon-work/silvermoon-core/dist/model/rules.js";
+const hidden = "@silvermoon-ai/core/dist/model/rules.js";
 try {
   await import(hidden);
   throw new Error("Internal path was exported.");
