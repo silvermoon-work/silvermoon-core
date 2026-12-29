@@ -13,7 +13,7 @@ import { step } from "./apply/transition.js";
 import { input, validated } from "./codec/schema.js";
 import { Overlay, storage, type WorkbenchClient } from "./host.js";
 import { validId, nonblank } from "./model/rules.js";
-import type { Action, DeepReadonly, Envelope } from "./model/types.js";
+import type { Action, DeepReadonly, Envelope, State } from "./model/types.js";
 
 export { abiVersion, CoreError } from "./abi.js";
 export type * from "./abi.js";
@@ -138,7 +138,21 @@ export class SilvermoonCore {
               demand(copy.ok, "CORRUPT_STATE");
               answers.push(copy.value);
             } else if ("actor" in identity) {
-              const state = await overlay.prepare(op.action);
+              const { state, trial } = await overlay.prepare(op.action);
+              if (trial !== null) {
+                // Validate additional history before a new terminal status makes
+                // pending submissions eligible to settle.
+                const copy = validated<State>(state, input.json);
+                demand(copy.ok, "CORRUPT_STATE");
+                const error = step(copy.value, identity, op.action, "", true);
+                if (error) throw rejection(error.code);
+                if (
+                  copy.value.tasks.some(
+                    (t) => t.id === trial && t.status === "completed",
+                  )
+                )
+                  await overlay.load();
+              }
               const error = step(state, identity, op.action, "", true);
               if (error) throw rejection(error.code);
               await overlay.verify(op.action, state);

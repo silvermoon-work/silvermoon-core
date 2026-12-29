@@ -107,11 +107,48 @@ function validTask(t: Task) {
       s.submissions.every((sub) => nonblank(sub.summary)),
   );
 }
+
+function mayComplete(a: Action): boolean {
+  switch (a.type) {
+    case "task.activate":
+    case "task.resolveAndon":
+    case "task.stage.remove":
+    case "task.stage.gate.remove":
+    case "task.stage.submission.propose":
+      return true;
+    case "task.stage.submission.review":
+      return a.decision === "approve";
+    case "task.stage.submission.check":
+      return a.decision === "pass";
+    case "squad.setName":
+    case "squad.setDescription":
+    case "bulletin.post":
+    case "bulletin.remove":
+    case "task.create":
+    case "task.setTitle":
+    case "task.setPriority":
+    case "task.setDescription":
+    case "task.setWorkspace":
+    case "task.deactivate":
+    case "task.close":
+    case "task.raiseAndon":
+    case "task.directive.post":
+    case "task.stage.insert":
+    case "task.stage.setContract":
+    case "task.stage.setProposer":
+    case "task.stage.gate.add":
+    case "task.stage.reopen":
+      return false;
+    default:
+      return a satisfies never;
+  }
+}
+
 export class Overlay {
   readonly host: WorkbenchClient;
   readonly squad: string;
   readonly root: string;
-  private state?: State;
+  private original?: { state: State; rev: number; ids: ReadonlySet<string> };
   private ids = new Set<string>();
   private readonly dirty = new Map<
     string,
@@ -172,8 +209,8 @@ export class Overlay {
       throw new CoreError("CORRUPT_STATE");
     }
   }
-  async manifest() {
-    if (this.state) return this.state;
+  private async manifestRecord() {
+    if (this.original) return this.original;
     const r = validated<Manifest>(
       await this.metadata("squad.json"),
       input.manifest,
@@ -186,39 +223,69 @@ export class Overlay {
         validState({ squad, tasks: [], bulletins }),
       "CORRUPT_STATE",
     );
-    this.state = { squad, bulletins, tasks: [] };
-    return this.state;
+    const state: State = { squad, bulletins, tasks: [] };
+    this.original = { state, rev: squad.rev, ids: new Set(this.ids) };
+    return this.original;
   }
-  // Load only the requested task and its invariant dependencies for point reads.
-  async load(id?: string) {
-    const state = await this.manifest();
-    const pending = new Set(id === undefined ? this.ids : [id]);
+  async manifest() {
+    return (await this.manifestRecord()).state;
+  }
+
+  load(id?: string) {
+    return this.loadTasks(id === undefined ? undefined : [id], id);
+  }
+  private async loadTasks(roots?: Iterable<string>, requested?: string) {
+    const base = await this.manifestRecord();
+    const { state } = base;
+    const pending = new Set(roots ?? this.ids);
     const loaded = new Map(state.tasks.map((t) => [t.id, t]));
+    const includeHistorical = (id: string) => {
+      demand(base.ids.has(id), "CORRUPT_STATE");
+      pending.add(id);
+    };
     for (const key of pending) {
       if (loaded.has(key)) continue;
-      demand(this.ids.has(key), key === id ? "NOT_FOUND" : "CORRUPT_STATE");
+      demand(
+        base.ids.has(key),
+        key === requested ? "NOT_FOUND" : "CORRUPT_STATE",
+      );
       const parsed = validated<Task>(
         await this.metadata(taskPath(key)),
         input.task,
       );
       demand(
-        parsed.ok && parsed.value.id === key && validTask(parsed.value),
+        parsed.ok &&
+          parsed.value.id === key &&
+          parsed.value.updatedAtRev <= base.rev &&
+          validTask(parsed.value),
         "CORRUPT_STATE",
       );
       const t = parsed.value;
       loaded.set(key, t);
       state.tasks.push(t);
       if (t.closure && "refTaskId" in t.closure.resolution)
-        pending.add(t.closure.resolution.refTaskId);
+        includeHistorical(t.closure.resolution.refTaskId);
       for (const s of t.stages)
-        for (const g of s.gates) if (g.kind === "ledger") pending.add(g.taskId);
+        for (const g of s.gates)
+          if (g.kind === "ledger") includeHistorical(g.taskId);
     }
     demand(validState(state), "CORRUPT_STATE");
     return state;
   }
   async prepare(a: Action) {
-    if ("taskId" in a) return this.load();
-    return this.manifest();
+    const state = await this.manifest();
+    if (!("taskId" in a)) return { state, trial: null };
+    if (a.type === "task.close")
+      return { state: await this.load(), trial: null };
+    const roots = [a.taskId];
+    if (a.type === "task.stage.gate.add" && a.gate.kind === "ledger")
+      roots.push(a.gate.taskId);
+    await this.loadTasks(roots.filter((id) => this.ids.has(id)));
+    return {
+      state,
+      trial:
+        state.tasks.length < this.ids.size && mayComplete(a) ? a.taskId : null,
+    };
   }
   private async frozen(path: string, digest: string) {
     try {
