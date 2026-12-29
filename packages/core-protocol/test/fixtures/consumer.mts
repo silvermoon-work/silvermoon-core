@@ -8,9 +8,12 @@ const methods: string[] = vectors.map((vector) => vector.method);
 if (
   schema !== rawSchema ||
   vectors !== rawVectors ||
-  !id.startsWith("urn:silvermoon:core:") ||
+  id !== "urn:silvermoon:core:0.2.0" ||
   manifest.name !== "@silvermoon-ai/core-protocol" ||
-  !methods.includes("query")
+  !methods.includes("query") ||
+  !vectors.some(
+    (v) => v.method === "apply" && v.result && "candidateCid" in v.result,
+  )
 )
   throw new Error("The protocol entry and JSON subpaths must agree.");
 

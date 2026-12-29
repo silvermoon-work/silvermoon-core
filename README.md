@@ -4,7 +4,7 @@
 配置[发布工作流](CONTRIBUTING.md#发布前置条件)不代表版本已经发布。GitHub 仓库仍为私有。
 
 - [@silvermoon-ai/core](packages/core/README.md)：通过注入的 IPAB Host
-  WorkbenchClient 读取 Squad 快照、执行裁决与原子提交。
+  RootClient 读取 Squad 快照、执行裁决并在临时根中原子提交，正式发布由 Runtime 负责。
 - [@silvermoon-ai/core-protocol](packages/core-protocol/README.md)：进程内 JSON
   ABI、Schema 和一致性向量。
 

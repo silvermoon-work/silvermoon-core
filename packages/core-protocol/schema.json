@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "urn:silvermoon:core:0.1.0",
+  "$id": "urn:silvermoon:core:0.2.0",
   "oneOf": [
     { "$ref": "#/definitions/Query" },
     { "$ref": "#/definitions/Apply" },
@@ -1095,7 +1095,12 @@
         }
       ]
     },
-    "ApplyResult": { "type": "null" },
+    "ApplyResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "candidateCid": { "$ref": "#/definitions/Digest" } },
+      "required": ["candidateCid"]
+    },
     "QueryResult": {
       "anyOf": [
         { "$ref": "#/definitions/statResult" },
@@ -1116,9 +1121,24 @@
         { "$ref": "#/definitions/task.stage.submission.listResult" }
       ]
     },
-    "BatchResult": {
+    "ReadBatchResult": {
       "type": "array",
       "items": { "$ref": "#/definitions/QueryResult" }
+    },
+    "WriteBatchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "answers": { "$ref": "#/definitions/ReadBatchResult" },
+        "candidateCid": { "$ref": "#/definitions/Digest" }
+      },
+      "required": ["answers", "candidateCid"]
+    },
+    "BatchResult": {
+      "oneOf": [
+        { "$ref": "#/definitions/ReadBatchResult" },
+        { "$ref": "#/definitions/WriteBatchResult" }
+      ]
     },
     "statResult": {
       "type": "object",

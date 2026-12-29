@@ -52,12 +52,30 @@ test("发布的协议和测试向量使用同一组方法、客体与结果定�
     if (method === "query") assert.ok(valid(`${params.type}Result`, result));
     if (method === "batch") {
       const reads = params.operations.filter((op) => op.kind === "query");
-      assert.equal(reads.length, result.length);
+      const writes = params.operations.some((op) => op.kind === "apply");
+      assert.ok(valid(writes ? "WriteBatchResult" : "ReadBatchResult", result));
+      const answers = writes ? result.answers : result;
+      assert.equal(reads.length, answers.length);
       reads.forEach(({ query }, i) =>
-        assert.ok(valid(`${query.type}Result`, result[i])),
+        assert.ok(valid(`${query.type}Result`, answers[i])),
       );
     }
   }
+});
+
+test("write receipts require a candidate and reject the previous ABI shapes", () => {
+  const candidateCid = "baa";
+  assert.ok(valid("ApplyResult", { candidateCid }));
+  assert.ok(valid("ReadBatchResult", []));
+  assert.ok(valid("WriteBatchResult", { answers: [], candidateCid }));
+  assert.ok(!valid("ApplyResult", null));
+  assert.ok(!valid("ApplyResult", { candidateCid, answers: [] }));
+  assert.ok(!valid("WriteBatchResult", []));
+  assert.ok(!valid("WriteBatchResult", { answers: [] }));
+  assert.ok(!valid("WriteBatchResult", { answers: [], candidateCid: "x" }));
+  assert.ok(
+    !valid("WriteBatchResult", { answers: [], candidateCid, published: true }),
+  );
 });
 
 test("写请求必须共享主体和世代，纯读批次不接受写信封", () => {

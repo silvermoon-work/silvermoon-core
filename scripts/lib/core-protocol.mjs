@@ -250,11 +250,16 @@ const defs = {
       operations: { ...array(union(readOp, writeOp)), contains: writeOp },
     }),
   ),
-  ApplyResult: { type: "null" },
+  ApplyResult: object({ candidateCid: digest }),
   QueryResult: {
     anyOf: Object.keys(answers).map((name) => ref(`${name}Result`)),
   },
-  BatchResult: array(ref("QueryResult")),
+  ReadBatchResult: array(ref("QueryResult")),
+  WriteBatchResult: object({
+    answers: ref("ReadBatchResult"),
+    candidateCid: digest,
+  }),
+  BatchResult: union(ref("ReadBatchResult"), ref("WriteBatchResult")),
   ...Object.fromEntries(
     Object.entries(answers).map(([name, schema]) => [`${name}Result`, schema]),
   ),
@@ -282,7 +287,7 @@ const defs = {
 };
 export const schema = {
   $schema: "http://json-schema.org/draft-07/schema#",
-  $id: "urn:silvermoon:core:0.1.0",
+  $id: "urn:silvermoon:core:0.2.0",
   oneOf: [ref("Query"), ref("Apply"), ref("Batch")],
   definitions: defs,
 };

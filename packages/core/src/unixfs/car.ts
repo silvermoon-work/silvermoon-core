@@ -1,10 +1,10 @@
 import { CoreError, demand } from "../abi.js";
 import { base32, blockCid, type Link } from "./directory.js";
-import type { WorkbenchClient } from "../host.js";
+import type { RootClient } from "../host.js";
 
 // ABI §4.3 guarantees root-first CARv1. Return from the iterator as soon as
 // the first block is complete; never consume the linked files or subtrees.
-async function rootBlock(host: WorkbenchClient, cid: string) {
+async function rootBlock(host: RootClient, cid: string) {
   const result = await host.downloadCar({ target: { root: cid, path: "/" } });
   demand(result.rootCid === cid && result.nodeCid === cid, "STORAGE_ERROR");
   let length = 0,
@@ -84,7 +84,7 @@ class Reader {
     return this.data.subarray(start, this.pos);
   }
 }
-export async function readDirectory(host: WorkbenchClient, root: string) {
+export async function readDirectory(host: RootClient, root: string) {
   const entries = new Map<string, Link>();
   const shards = [root];
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });

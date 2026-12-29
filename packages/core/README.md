@@ -1,16 +1,16 @@
 # Silvermoon Core
 
 `@silvermoon-ai/core` 是 TypeScript 进程内库。ESM 包根导出 `SilvermoonCore`、
-`CoreError`、`abiVersion`（`0.1.0`）及协议类型。方法接收参数本身，异步返回 JSON
+`CoreError`、`abiVersion`（`0.2.0`）及协议类型。方法接收参数本身，异步返回 JSON
 值或抛出
 `CoreError`，没有 RPC 信封。完整的 25 个 Action、16 个 Query（3 个 L1、13 个 L2）、
 返回值、权限和错误码见[公开协议](../core-protocol/README.md)。不提供旧快照 API 或 L3 调度接口。
 
 ```ts
-import { SilvermoonCore, type WorkbenchClient } from "@silvermoon-ai/core";
+import { SilvermoonCore, type RootClient } from "@silvermoon-ai/core";
 
-async function example(host: WorkbenchClient) {
-  const core = new SilvermoonCore({ host, squad: "/squads/demo" });
+async function example(root: RootClient) {
+  const core = new SilvermoonCore({ root });
   const { generation } = await core.query({ type: "squad.get" });
   const identity = {
     actor: { kind: "assistant" },
@@ -19,7 +19,7 @@ async function example(host: WorkbenchClient) {
   await core.apply({
     ...identity,
     action: { type: "task.create", taskId: "release" },
-  }); // null
+  }); // { candidateCid }，仅推进该临时根
   return core.batch({
     ...identity,
     operations: [
@@ -29,17 +29,21 @@ async function example(host: WorkbenchClient) {
       },
       { kind: "query", query: { type: "task.get", taskId: "release" } },
     ],
-  }); // [Task]
+  }); // { answers: [Task], candidateCid }
 }
 ```
 
 ## 接入与信任边界
 
-- 注入 IPAB Host 0.3.x
-  `WorkbenchClient`，包内只声明需要的结构子集，不依赖或连接 Kernel。
-  `squad`
-  是内容树绝对路径，不是本地目录；实例只访问其下的相对路径，不解析 URI 或宿主文件系统链接。
-  可在不同实例共享同一连接。
+- 注入 IPAB Host 同构
+  `RootClient`，包内只声明需要的结构子集，不依赖或连接 Kernel。
+  一根对应一个 Squad；`squad.json` 直达 `/squad.json`，L1 的 `stat/list("")`
+  读根，
+  `read("")` 非法。实例不接受正式路径或旧 `{ host, squad }`
+  参数，不解析 URI 或宿主文件系统链接。
+  可信装配层只能向写入口传 `createTemporaryRoot({ cid: A })` 返回的
+  `draft.client`；
+  纯读可注入固定快照的同构只读门面。
 - 可信管理层负责初始化：在 Squad 下绑定 UTF-8 `squad.json`，
   如
   `{"generation":"11111111-1111-4111-8111-111111111111","rev":0,"name":"示例","description":""}`。
@@ -47,8 +51,8 @@ async function example(host: WorkbenchClient) {
   和 `bulletins`；`tasks/<id>/task.json`
   保存内部任务记录，包括历史签收主体和版本。
   L1 返回存储字节，L2 投影才是公开模型，例如 `attestations` 按 `gateId` 索引。
-  任务点查仅读目标和不变量需要的依赖；任务写入为验证依赖图和传播终态读取全部任务元数据，
-  不下载交付物正文。缺失索引目标、重复 JSON 键或违反不变量的记录报
+  任务点查仅读目标和不变量需要的依赖；局部写不读取无关任务，也不下载交付物正文。
+  缺失索引目标、重复 JSON 键或违反不变量的记录报
   `CORRUPT_STATE`。
 - Runtime 独立维护 `tags/`；Core 不维护标签索引，不提供标签动作、查询或过滤。
   提交只绑定 `squad.json`
@@ -58,12 +62,13 @@ async function example(host: WorkbenchClient) {
   写入不透明字符串。Core 原样保存，
   不作路径解析或文件系统访问；写入刷新执行版本，使在途提交失效。不兼容旧工作区对象或旧
   `squad.json` 的 `tags` 字段。
-- **两参数构造仅用于已认证的进程内调用**。Host 不提供业务主体认证；不得转发外部自报的
+- **构造仅用于已认证的进程内调用**。Host 不提供业务主体认证；不得转发外部自报的
   `actor`、代理确认或提案。对接外部请求时，先验证原始 JSON（含重复键）、会话与授权，
   用认证结果构造请求，并可在构造时注入 `authorize(actor)` 与当前会话绑定，返回非
   `true` 即拒绝写入。
   不将任意 JS Proxy 当作安全边界。
-- 可信准备层先冻结契约、检查包和提交，生成真实 CID 与受限路径。提交目录必须为
+- 可信准备层先将契约、检查包和交付物绑定到同一临时根的约定相对路径，再调用 Core。
+  仅上传、只提供 CID 或只存在于正式根或另一临时根均不可见。提交目录必须为
   `tasks/<taskId>/stages/<stageId>/sub-<本步版本>`，不带末尾斜杠。Core 在固定根对引用执行
   `content.inspect`，比较实际 CID，再用同一头提交。提案和签收复核契约，签收还复核交付物和相关检查包。
   **Worker 不预测 `nextRev`**，只向可信调用层交付内容和任务锁。协议的 `propose`
@@ -89,12 +94,22 @@ async function example(host: WorkbenchClient) {
 `content.snapshot()`，批内按顺序读己之写并复制每份答案。纯读不带身份和世代，
 不提交。每次写入消耗一个版本；整批只用一次
 `content.commit({expectedHead, changes})`
-发布最终文件绑定。批内步骤失败附零基
+在临时根内提交最终文件绑定。`apply` 返回 `{ candidateCid }`，含写 `batch`
+返回 `{ answers, candidateCid }`；纯读批仍只返回答案数组。候选来自本次提交回执，
+并校验 `previousHead`
+等于固定快照；不从事后读取或批内预览推断。批内步骤失败附零基
 `index`，不返回中间答案；预上传的未绑定文件不构成发布。
 仅 `content.headConflict` / `content.pathConflict`
 从头重裁，最多三次尝试；世代变化报
 `STALE`，持续冲突报 `CONFLICT`。提交响应丢失报
 `COMMIT_UNKNOWN`，调用方须核对结果，不可盲重试。
+
+**临时提交不是正式发布，也不是 RPC 成功。**
+Runtime 独占并保留临时根租约，直到候选不再需要保护。
+只有 Runtime 可以在主客户端发起正式路径绑定，以最初读到的正式 CID `A`
+作为 `expect: { kind: "equal", cid: A }`（不是预置后的临时 HEAD），并用
+`expectedHead: null`
+保留其他路径的并发更新。正式发布和回执确认前不能返回外部 RPC 成功。
 
 写入先读取完整的任务 ID 清单。修改标题、优先级等局部动作只加载目标任务及其历史引用的前向闭包（含 Ledger
 Gate 和关闭引用）；
@@ -129,6 +144,6 @@ Gate 时也加载新引用的闭包以检测环。新建未登记任务只检查
 再运行 `pnpm --filter @silvermoon-ai/core test-mutations` 与
 `pnpm --filter @silvermoon-ai/core check-consumer`。`build` 后可单独运行
 `test`、`typecheck` 或 `test-coverage`。`test/host.test.ts`
-对公开入口执行协议向量与隔离 Host
-测试；内部规则继续执行定向契约、深度 5 有界搜索、512 张五任务 DAG 和至少 6000 条状态化序列。
+对公开入口执行协议向量与替身测试；内部规则继续执行定向契约、深度 5 有界搜索、512 张五任务 DAG 和至少 6000 条状态化序列。
+真实 Host 测试使用 `test/fixtures/ipab-root.mjs`；复跑步骤见贡献指南。
 按 fast-check 的失败信息将 `CORE_REPLAY` 设成 `次数,种子,收缩路径` 后可重放。
