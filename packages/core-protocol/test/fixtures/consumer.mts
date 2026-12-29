@@ -13,3 +13,23 @@ if (
   !methods.includes("query")
 )
   throw new Error("The protocol entry and JSON subpaths must agree.");
+
+const andonVectors = vectors.filter((vector) => "initialTasks" in vector);
+const errors = andonVectors.map((vector) => vector.error?.code);
+if (
+  !errors.includes("STALE") ||
+  !errors.includes("FORBIDDEN") ||
+  !andonVectors.some(
+    (vector) =>
+      vector.method === "batch" &&
+      vector.result !== undefined &&
+      JSON.stringify(vector.result).includes('"stageId":"s"') &&
+      JSON.stringify(vector.result).includes('"andon":null'),
+  ) ||
+  !andonVectors.some(
+    (vector) =>
+      vector.result !== undefined &&
+      JSON.stringify(vector.result).includes('"status":"closed"'),
+  )
+)
+  throw new Error("Published Andon vectors are incomplete.");

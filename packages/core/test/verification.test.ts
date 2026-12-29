@@ -259,10 +259,6 @@ function invariant(s: State) {
       assert(!terminal(t.status));
       between(t.andon.atRev);
       assert(t.andon.taskRev < t.andon.atRev && t.andon.atRev <= t.rev);
-      assert(
-        t.stages.some((st) => st.id === t.andon!.stageId),
-        "安灯锚点必须仍存在",
-      );
     }
     let incomplete = false;
     let prevDirective = 0;
@@ -625,6 +621,8 @@ function scenarios() {
     expectedTaskRev: task(s, a).rev,
     reason: "并发停线",
   };
+  const user = { kind: "user", keyId: "alice" } as const;
+  reject(apply(s, envelope(s, user), light), "FORBIDDEN");
   for (const [first, second] of [
     [worker("dev"), { kind: "runner" }],
     [{ kind: "runner" }, worker("dev")],
@@ -645,6 +643,7 @@ function scenarios() {
       expectedAndonRev: task(stopped, a).andon!.atRev,
       reason: "恢复",
     } as const;
+    reject(apply(stopped, envelope(stopped, user), resolve), "FORBIDDEN");
     reject(
       apply(stopped, envelope(stopped), {
         ...resolve,
@@ -945,10 +944,23 @@ function scenarios() {
 
 function designWitness() {
   const a = "a";
-  const seed = take(
-    setup([a, "b"], ["s", "mid", "tail"]),
-    add(a, ledger("b", ["closed"]), "tail"),
+  let seed = setup(
+    [a, "b", "control", "wait-close", "wait-complete"],
+    ["s", "mid", "tail"],
   );
+  for (const [id, target, status] of [
+    ["control", "b", "closed"],
+    ["wait-close", a, "closed"],
+    ["wait-complete", a, "completed"],
+  ] as const) {
+    seed = take(seed, add(id, ledger(target, [status]), "tail"));
+    seed = propose(
+      propose(propose(activate(seed, id), id), id, "mid"),
+      id,
+      "tail",
+    );
+  }
+  seed = take(seed, add(a, ledger("b", ["closed"]), "tail"));
   const agreed = propose(propose(activate(seed, a), a), a, "mid");
   const live = propose(agreed, a, "tail");
   const sub = task(live, a).stages[2]!.activeSubmissionId!;
@@ -1012,18 +1024,69 @@ function designWitness() {
     sub,
   );
   assert.equal(task(satisfiedWhileStopped, a).stages[2]!.consensusRev, null);
+  assert.equal(task(satisfiedWhileStopped, "control").status, "completed");
   const resumed = take(satisfiedWhileStopped, resolve);
   assert.equal(
     task(resumed, a).stages[2]!.submissions[0]!.status,
     "superseded",
   );
   assert.equal(task(propose(resumed, a, "tail"), a).status, "completed");
+  const closed = take(stopped, close(a));
+  assert.equal(task(closed, a).status, "closed");
+  assert.equal(task(closed, a).andon, null);
+  assert.equal(task(closed, a).stages[2]!.submissions[0]!.status, "superseded");
+  assert.equal(task(closed, a).stages[2]!.consensusRev, null);
+  assert.equal(task(closed, "wait-close").status, "completed");
+  assert.equal(task(closed, "wait-complete").status, "active");
   for (const action of [
+    { ...insert(a, "new"), position: { kind: "start" } },
+    insert(a, "new"),
     { ...insert(a, "new"), position: { kind: "before", stageId: "tail" } },
+    { ...insert(a, "new"), position: { kind: "after", stageId: "tail" } },
     { type: "task.stage.reopen", taskId: a, stageId: "s", reason: "重开" },
+    { type: "task.stage.reopen", taskId: a, stageId: "tail", reason: "重开" },
     { type: "task.stage.remove", taskId: a, stageId: "tail" },
-  ] satisfies Action[])
-    assert.equal(task(take(stopped, action), a).andon, null);
+    {
+      type: "task.stage.gate.remove",
+      taskId: a,
+      stageId: "tail",
+      gateId: ledger("b", ["closed"]).id,
+    },
+    { type: "task.setDescription", taskId: a, description: "Edit" },
+    { type: "task.setWorkspace", taskId: a, workspace: "workspace" },
+    { type: "task.directive.post", taskId: a, text: "Continue later" },
+  ] satisfies Action[]) {
+    const edited = task(take(stopped, action), a);
+    assert.deepEqual(edited.andon, task(stopped, a).andon, action.type);
+    assert.equal(edited.status, "active");
+  }
+  const noPendingStage = take(stopped, {
+    type: "task.stage.remove",
+    taskId: a,
+    stageId: "tail",
+  });
+  assert.equal(task(noPendingStage, a).status, "active");
+  assert.equal(
+    task(noPendingStage, a).stages[1]!.consensusRev,
+    task(stopped, a).stages[1]!.consensusRev,
+  );
+  const deactivated = take(noPendingStage, {
+    type: "task.deactivate",
+    taskId: a,
+    reason: "pause",
+  });
+  assert.equal(task(deactivated, a).status, "backlog");
+  assert.deepEqual(task(deactivated, a).andon, task(stopped, a).andon);
+  const reactivated = activate(deactivated, a);
+  assert.equal(task(reactivated, a).status, "active");
+  assert.deepEqual(task(reactivated, a).andon, task(stopped, a).andon);
+  const completed = take(reactivated, resolve);
+  assert.equal(task(completed, a).status, "completed");
+  assert.equal(task(completed, "wait-complete").status, "completed");
+  assert.equal(task(completed, "wait-close").status, "active");
+  const resolvedBacklog = take(deactivated, resolve);
+  assert.equal(task(resolvedBacklog, a).status, "backlog");
+  assert.equal(task(activate(resolvedBacklog, a), a).status, "completed");
 
   let graph = setup(["a", "b"]);
   graph = take(graph, add("a", ledger("b", ["completed"])));
