@@ -463,7 +463,26 @@ for (const mode of ["complete", "close"] as const) {
         })),
       ],
     );
-    for (const taskId of ["a", "b", "m"]) await submit(f, taskId);
+    for (const [taskId, closure] of [
+      ["a", ["a", "b", "z"]],
+      ["b", ["b", "z"]],
+      ["m", ["m", "z"]],
+    ] as const) {
+      const proposalIO = measure(f);
+      // submit also reads the task's revision and the squad revision up front.
+      await submit(f, taskId);
+      if (process.env.SILVERMOON_HOST_TRACE !== "1") {
+        assert.deepEqual(
+          proposalIO()
+            .downloads.map((t) => t.path)
+            .sort(),
+          [
+            ...closure.flatMap((id) => [taskFile(id), taskFile(id)]),
+            ...Array<string>(3).fill(`${squad}/squad.json`),
+          ].sort(),
+        );
+      }
+    }
     const submissionId = await submit(f, "z");
     const review = {
       type: "task.stage.submission.review",
@@ -1472,7 +1491,8 @@ await test("verify frozen content and role, project attestations, propagate ledg
 });
 
 async function proposed() {
-  const { core, tree, seed } = fixture();
+  const f = fixture();
+  const { core, tree } = f;
   const artifactPath = "tasks/a/stages/s/sub-7";
   tree.set(`${squad}/${artifactPath}`, digest);
   const gate = {
@@ -1518,7 +1538,7 @@ async function proposed() {
     gateId: "ci",
     decision: "pass",
   } as const;
-  return { core, action, seed, artifactPath };
+  return { ...f, action, artifactPath };
 }
 await test("check requires its actor and exact frozen inputs", async () => {
   const { core, action, seed, artifactPath } = await proposed();
@@ -1530,12 +1550,18 @@ await test("check requires its actor and exact frozen inputs", async () => {
   await assert.rejects(core.apply(check), { code: "CORRUPT_STATE" });
 });
 await test("removing the last pending gate preserves a successful check", async () => {
-  const { core, action } = await proposed();
+  const f = await proposed();
+  const { core, action } = f;
+  await core.apply({ ...auth, action: { ...create, taskId: "d" } });
+  const checkIO = measure(f);
   await core.apply({ ...auth, actor: { kind: "check" }, action });
+  metadataReads(checkIO(), ["a"]);
+  const removalIO = measure(f);
   await core.apply({
     ...auth,
     action: { type: "task.stage.gate.remove", ...stage, gateId: "review" },
   });
+  metadataReads(removalIO(), ["a", "d"]);
   const task = await core.query({ type: "task.get", taskId: "a" });
   matchesSchema("Task", task);
   assert.equal(task.status, "completed");
