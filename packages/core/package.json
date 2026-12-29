@@ -1,6 +1,6 @@
 {
   "name": "@silvermoon-ai/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "description": "In-process Silvermoon Squad queries and atomic state transitions over an injected IPAB Host.",
   "type": "module",
