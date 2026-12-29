@@ -32,7 +32,20 @@ export type CoreOptions = {
   squad: string;
   authorize?: (actor: Readonly<Actor>) => boolean | Promise<boolean>;
 };
-function checkActor(actor: Envelope["actor"]) {
+function checkActor(
+  actor: Envelope["actor"],
+  operations: readonly Operation[],
+) {
+  if (
+    actor.kind === "user" &&
+    operations.every(
+      (op) =>
+        op.kind === "query" ||
+        op.action.type === "task.raiseAndon" ||
+        op.action.type === "task.resolveAndon",
+    )
+  )
+    throw new CoreError("FORBIDDEN");
   demand(
     actor.kind !== "user" && (actor.kind !== "worker" || validId(actor.role)),
   );
@@ -104,7 +117,7 @@ export class SilvermoonCore {
         "expectedGeneration" in identity === writes,
     );
     if ("actor" in identity) {
-      checkActor(identity.actor);
+      checkActor(identity.actor, operations);
       if (authorize) {
         try {
           demand(

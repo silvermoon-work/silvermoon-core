@@ -17,14 +17,7 @@ import {
 } from "../model/rules.js";
 import { fail, type Failure } from "../model/types.js";
 import { actionInput } from "../codec/schema.js";
-function invalidate(
-  t: Task,
-  a: Action,
-  rev: Rev,
-  start: number,
-  full = false,
-  clearAffectedAndon = false,
-) {
+function invalidate(t: Task, a: Action, rev: Rev, start: number, full = false) {
   const stages = t.stages.slice(start);
   for (const st of stages) {
     const sub = live(st);
@@ -36,12 +29,6 @@ function invalidate(
       st.consensusRev = null;
     }
   }
-  if (
-    clearAffectedAndon &&
-    t.andon &&
-    stages.some((st) => st.id === t.andon?.stageId)
-  )
-    t.andon = null;
   t.rev = rev;
   t.lastInvalidation = {
     atRev: rev,
@@ -226,7 +213,7 @@ export function step(
         start = anchor + (pos.kind === "after" ? 1 : 0);
       }
       if (!perform) return;
-      invalidate(t!, a, rev, start, true, true);
+      invalidate(t!, a, rev, start, true);
       t!.stages.splice(start, 0, {
         id: a.stageId,
         proposer: a.proposer,
@@ -243,7 +230,6 @@ export function step(
       if (t!.status === "active" && t!.stages.length === 1)
         return fail("LAST_STAGE");
       if (!perform) return;
-      if (t!.andon?.stageId === a.stageId) t!.andon = null;
       t!.stages.splice(idx, 1);
       invalidate(t!, a, rev, idx, true);
       derive = true;
@@ -281,7 +267,7 @@ export function step(
     }
     case "task.stage.reopen":
       if (!perform) return;
-      invalidate(t!, a, rev, idx, true, true);
+      invalidate(t!, a, rev, idx, true);
       break;
     case "task.stage.submission.propose":
     case "task.stage.submission.review":

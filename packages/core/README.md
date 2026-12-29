@@ -76,6 +76,15 @@ async function example(host: WorkbenchClient) {
 
 ## 快照与提交
 
+安灯是任务级停线状态。Worker 与 Runner 只能拉灯；阶段调整、停用和重新激活均保留
+`andon`，亮灯任务不会派生共识或 `completed`。删除原阶段后
+`andon.stageId` 仍是历史定位，不绑定后来同 ID 的新阶段。只有 Assistant 可用
+`task.resolveAndon` 匹配 `andon.atRev`
+显式解除，作废仍在途的提交并按当前结构重新判定。
+`task.close` 可以清灯，但任务进入不可逆的 `closed`，不复线。
+`user` 不是公开主体；未类型检查的调用若提供格式正确的 `user` 身份，
+且写入仅为拉灯或解灯，Core 返回 `FORBIDDEN`，不调用授权回调，也不访问 Host。
+
 每次调用固定一个
 `content.snapshot()`，批内按顺序读己之写并复制每份答案。纯读不带身份和世代，
 不提交。每次写入消耗一个版本；整批只用一次

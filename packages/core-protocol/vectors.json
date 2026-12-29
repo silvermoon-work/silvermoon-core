@@ -240,5 +240,354 @@
       "generation": "22222222-2222-4222-8222-222222222222",
       "rev": 0
     }
+  },
+  {
+    "name": "停用并删除原阶段保留历史安灯，随后显式解除",
+    "initial": {
+      "name": "demo",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 5
+    },
+    "initialTasks": [
+      {
+        "id": "a",
+        "title": "A",
+        "description": "",
+        "status": "active",
+        "priority": "normal",
+        "rev": 5,
+        "updatedAtRev": 5,
+        "workspace": "",
+        "andon": {
+          "atRev": 5,
+          "taskRev": 3,
+          "stageId": "s",
+          "reason": "pause"
+        },
+        "lastInvalidation": null,
+        "directives": [],
+        "stages": [
+          {
+            "id": "s",
+            "proposer": "dev",
+            "contractPath": "assets/contract",
+            "contractDigest": "bafybeiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "gates": [],
+            "submissions": [],
+            "activeSubmissionId": null,
+            "consensusRev": null
+          }
+        ]
+      }
+    ],
+    "method": "batch",
+    "params": {
+      "actor": {
+        "kind": "assistant"
+      },
+      "expectedGeneration": "11111111-1111-4111-8111-111111111111",
+      "operations": [
+        {
+          "kind": "apply",
+          "action": {
+            "type": "task.deactivate",
+            "taskId": "a",
+            "reason": "edit"
+          }
+        },
+        {
+          "kind": "apply",
+          "action": {
+            "type": "task.stage.remove",
+            "taskId": "a",
+            "stageId": "s"
+          }
+        },
+        {
+          "kind": "query",
+          "query": {
+            "type": "task.get",
+            "taskId": "a"
+          }
+        },
+        {
+          "kind": "apply",
+          "action": {
+            "type": "task.resolveAndon",
+            "taskId": "a",
+            "expectedAndonRev": 5,
+            "reason": "resume"
+          }
+        },
+        {
+          "kind": "query",
+          "query": {
+            "type": "task.list"
+          }
+        }
+      ]
+    },
+    "result": [
+      {
+        "id": "a",
+        "title": "A",
+        "description": "",
+        "status": "backlog",
+        "priority": "normal",
+        "rev": 7,
+        "updatedAtRev": 7,
+        "workspace": "",
+        "andon": {
+          "atRev": 5,
+          "taskRev": 3,
+          "stageId": "s",
+          "reason": "pause"
+        },
+        "lastInvalidation": {
+          "atRev": 7,
+          "reason": "task.stage.remove"
+        },
+        "directives": [],
+        "stages": []
+      },
+      [
+        {
+          "id": "a",
+          "title": "A",
+          "description": "",
+          "status": "backlog",
+          "priority": "normal",
+          "rev": 8,
+          "updatedAtRev": 8,
+          "workspace": "",
+          "andon": null,
+          "lastInvalidation": {
+            "atRev": 8,
+            "reason": "resume"
+          },
+          "directives": [],
+          "stages": []
+        }
+      ]
+    ],
+    "final": {
+      "name": "demo",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 8
+    }
+  },
+  {
+    "name": "解除安灯版本错误时整批回滚",
+    "initial": {
+      "name": "demo",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 7
+    },
+    "initialTasks": [
+      {
+        "id": "a",
+        "title": "A",
+        "description": "",
+        "status": "backlog",
+        "priority": "normal",
+        "rev": 7,
+        "updatedAtRev": 7,
+        "workspace": "",
+        "andon": {
+          "atRev": 5,
+          "taskRev": 3,
+          "stageId": "s",
+          "reason": "pause"
+        },
+        "lastInvalidation": null,
+        "directives": [],
+        "stages": []
+      }
+    ],
+    "method": "batch",
+    "params": {
+      "actor": {
+        "kind": "assistant"
+      },
+      "expectedGeneration": "11111111-1111-4111-8111-111111111111",
+      "operations": [
+        {
+          "kind": "apply",
+          "action": {
+            "type": "task.setDescription",
+            "taskId": "a",
+            "description": "rollback"
+          }
+        },
+        {
+          "kind": "query",
+          "query": {
+            "type": "task.get",
+            "taskId": "a"
+          }
+        },
+        {
+          "kind": "apply",
+          "action": {
+            "type": "task.resolveAndon",
+            "taskId": "a",
+            "expectedAndonRev": 7,
+            "reason": "resume"
+          }
+        }
+      ]
+    },
+    "error": {
+      "code": "STALE",
+      "message": "安灯版本失配",
+      "index": 2
+    },
+    "final": {
+      "name": "demo",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 7
+    }
+  },
+  {
+    "name": "Worker 不能解除安灯",
+    "initial": {
+      "name": "demo",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 7
+    },
+    "initialTasks": [
+      {
+        "id": "a",
+        "title": "A",
+        "description": "",
+        "status": "backlog",
+        "priority": "normal",
+        "rev": 7,
+        "updatedAtRev": 7,
+        "workspace": "",
+        "andon": {
+          "atRev": 5,
+          "taskRev": 3,
+          "stageId": "s",
+          "reason": "pause"
+        },
+        "lastInvalidation": null,
+        "directives": [],
+        "stages": []
+      }
+    ],
+    "method": "apply",
+    "params": {
+      "actor": {
+        "kind": "worker",
+        "role": "dev"
+      },
+      "expectedGeneration": "11111111-1111-4111-8111-111111111111",
+      "action": {
+        "type": "task.resolveAndon",
+        "taskId": "a",
+        "expectedAndonRev": 5,
+        "reason": "resume"
+      }
+    },
+    "error": {
+      "code": "FORBIDDEN",
+      "message": "仅 Assistant 可解除安灯"
+    },
+    "final": {
+      "name": "demo",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 7
+    }
+  },
+  {
+    "name": "关闭清除安灯但不复线",
+    "initial": {
+      "name": "demo",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 7
+    },
+    "initialTasks": [
+      {
+        "id": "a",
+        "title": "A",
+        "description": "",
+        "status": "backlog",
+        "priority": "normal",
+        "rev": 7,
+        "updatedAtRev": 7,
+        "workspace": "",
+        "andon": {
+          "atRev": 5,
+          "taskRev": 3,
+          "stageId": "s",
+          "reason": "pause"
+        },
+        "lastInvalidation": null,
+        "directives": [],
+        "stages": []
+      }
+    ],
+    "method": "batch",
+    "params": {
+      "actor": {
+        "kind": "assistant"
+      },
+      "expectedGeneration": "11111111-1111-4111-8111-111111111111",
+      "operations": [
+        {
+          "kind": "apply",
+          "action": {
+            "type": "task.close",
+            "taskId": "a",
+            "resolution": {
+              "kind": "obsolete"
+            },
+            "reason": "retired"
+          }
+        },
+        {
+          "kind": "query",
+          "query": {
+            "type": "task.list"
+          }
+        }
+      ]
+    },
+    "result": [
+      [
+        {
+          "id": "a",
+          "title": "A",
+          "description": "",
+          "status": "closed",
+          "priority": "normal",
+          "rev": 7,
+          "updatedAtRev": 8,
+          "workspace": "",
+          "andon": null,
+          "lastInvalidation": null,
+          "directives": [],
+          "stages": [],
+          "resolution": {
+            "kind": "obsolete"
+          },
+          "reason": "retired"
+        }
+      ]
+    ],
+    "final": {
+      "name": "demo",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 8
+    }
   }
 ]

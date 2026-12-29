@@ -927,6 +927,51 @@ void test("loaded histories respect invalidation, Andon and successor revision b
   assert(removedTail.tasks[0]!.andon);
 });
 
+void test("codec accepts an Andon whose historical stage was deleted", () => {
+  const live = propose(withGates([check], true));
+  const stopped = step(
+    live,
+    {
+      type: "task.raiseAndon",
+      ...stage,
+      expectedTaskRev: live.tasks[0]!.rev,
+      reason: "pause",
+    },
+    worker,
+  );
+  const task = stopped.tasks[0]!;
+  const rev = stopped.squad.rev + 1;
+  const expected: State = {
+    ...stopped,
+    squad: { ...stopped.squad, rev },
+    tasks: [
+      {
+        ...task,
+        rev,
+        updatedAtRev: rev,
+        stages: task.stages.slice(1),
+        lastInvalidation: {
+          atRev: rev,
+          type: "task.stage.remove",
+          stageId: "s",
+        },
+      },
+      stopped.tasks[1]!,
+    ],
+  };
+  const loaded = value(decodeState(JSON.stringify(expected)));
+  assert.deepEqual(value(decodeState(value(encodeState(loaded)))), expected);
+  assert.deepEqual(
+    step(stopped, { type: "task.stage.remove", ...stage }),
+    loaded,
+  );
+  assert.deepEqual(
+    step(loaded, { type: "task.setTitle", taskId: "a", title: "renamed" })
+      .tasks[0]!.andon,
+    task.andon,
+  );
+});
+
 void test("deep JSON params do not consume the call stack", () => {
   const request = write({ type: "task.stage.gate.add", ...stage, gate: check });
   const nest = "[".repeat(8000) + "0" + "]".repeat(8000);
