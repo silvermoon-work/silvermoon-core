@@ -46,7 +46,7 @@ export const validPath = (s: string, submissionDirectories = false) =>
   );
 export function validArtifactPath(
   a: Pick<
-    Extract<Action, { type: "task.submission.propose" }>,
+    Extract<Action, { type: "task.stage.submission.propose" }>,
     "artifactPath" | "taskId" | "stageId"
   >,
 ) {

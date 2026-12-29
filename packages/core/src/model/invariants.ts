@@ -40,17 +40,10 @@ export function validState(s: State): boolean {
   const tasks = new Map(s.tasks.map((t) => [t.id, t]));
   const unique = <T>(values: readonly T[]) =>
     new Set(values).size === values.length;
-  if (
-    tasks.size !== s.tasks.length ||
-    !unique(s.tags.map((t) => t.id)) ||
-    !unique(s.bulletins.map((b) => b.id))
-  )
+  if (tasks.size !== s.tasks.length || !unique(s.bulletins.map((b) => b.id)))
     return false;
   for (const b of s.bulletins)
     if (b.atRev > rev || b.id !== `bul-${b.atRev}`) return false;
-  for (const tag of s.tags)
-    if (!unique(tag.taskIds) || tag.taskIds.some((id) => !tasks.has(id)))
-      return false;
   const submissions = new Set<number>();
   const edges = new Map<string, Set<string>>();
   function ledgerSatisfied(g: Extract<Gate, { kind: "ledger" }>): boolean {

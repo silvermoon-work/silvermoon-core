@@ -8,6 +8,7 @@ import {
   validUuid,
 } from "../model/rules.js";
 import type { Action, Envelope, State } from "../model/types.js";
+import type { Query } from "../abi.js";
 import { jsonNumber, scalarText } from "./json.js";
 
 type Rule = {
@@ -74,17 +75,6 @@ const rev = (min: number): Schema => ({
 const positive = rev(1);
 const rootRev = rev(0);
 const priority = oneOf("urgent", "high", "normal", "low");
-const workspace = (fields: Fields = {}) =>
-  union("mode", {
-    none: object({ ...fields, mode: oneOf("none") }),
-    dir: object({ ...fields, mode: oneOf("dir"), path: role }),
-    "git-worktree": object({
-      ...fields,
-      mode: oneOf("git-worktree"),
-      path: role,
-      baseRef: optional(role),
-    }),
-  });
 const resolution = union("kind", {
   "resolved-in": object({ kind: oneOf("resolved-in"), refTaskId: id }),
   "duplicate-to": object({ kind: oneOf("duplicate-to"), refTaskId: id }),
@@ -180,14 +170,6 @@ const actions = {
   }),
   "bulletin.post": action("bulletin.post", { text }),
   "bulletin.remove": action("bulletin.remove", { bulletinId }),
-  "tag.create": action("tag.create", { tagId: id }),
-  "tag.setDescription": action("tag.setDescription", {
-    tagId: id,
-    description: string,
-  }),
-  "tag.attach": action("tag.attach", { tagId: id, ...taskKey }),
-  "tag.detach": action("tag.detach", { tagId: id, ...taskKey }),
-  "tag.remove": action("tag.remove", { tagId: id }),
   "task.create": action("task.create", taskKey),
   "task.setTitle": action("task.setTitle", { ...taskKey, title: text }),
   "task.setDescription": action("task.setDescription", {
@@ -195,16 +177,16 @@ const actions = {
     description: string,
   }),
   "task.setPriority": action("task.setPriority", { ...taskKey, priority }),
-  "task.setWorkspace": workspace({
-    type: oneOf("task.setWorkspace"),
+  "task.setWorkspace": action("task.setWorkspace", {
     ...taskKey,
+    workspace: string,
   }),
   "task.activate": action("task.activate", taskKey),
   "task.deactivate": action("task.deactivate", { ...taskKey, reason: text }),
   "task.close": action("task.close", { ...taskKey, resolution, reason: text }),
   "task.raiseAndon": action("task.raiseAndon", {
     ...stageKey,
-    expectedTaskRev: positive,
+    expectedTaskRev: rootRev,
     reason: text,
   }),
   "task.resolveAndon": action("task.resolveAndon", {
@@ -228,8 +210,8 @@ const actions = {
     ...stageKey,
     proposer: text,
   }),
-  "task.stage.addGate": action("task.stage.addGate", { ...stageKey, gate }),
-  "task.stage.removeGate": action("task.stage.removeGate", {
+  "task.stage.gate.add": action("task.stage.gate.add", { ...stageKey, gate }),
+  "task.stage.gate.remove": action("task.stage.gate.remove", {
     ...stageKey,
     gateId: id,
   }),
@@ -237,25 +219,25 @@ const actions = {
     ...stageKey,
     reason: text,
   }),
-  "task.submission.propose": action(
-    "task.submission.propose",
+  "task.stage.submission.propose": action(
+    "task.stage.submission.propose",
     {
       ...stageKey,
-      expectedTaskRev: positive,
+      expectedTaskRev: rootRev,
       artifactPath: string,
       artifactDigest: digest,
       summary: string,
     },
     rule(2, "INVALID_PATH", validArtifactPath),
   ),
-  "task.submission.review": review({
-    type: oneOf("task.submission.review"),
+  "task.stage.submission.review": review({
+    type: oneOf("task.stage.submission.review"),
     ...voteKey,
   }),
-  "task.submission.check": union(
+  "task.stage.submission.check": union(
     "decision",
     decisions(
-      { type: oneOf("task.submission.check"), ...voteKey },
+      { type: oneOf("task.stage.submission.check"), ...voteKey },
       "pass",
       "fail",
     ),
@@ -306,7 +288,7 @@ const invalidation = union(
         "task.stage.remove",
         "task.stage.setContract",
         "task.stage.setProposer",
-        "task.stage.addGate",
+        "task.stage.gate.add",
         "task.stage.reopen",
       ] as const
     ).map((type) => [
@@ -349,7 +331,7 @@ const task = object({
   title: string,
   description: string,
   priority,
-  workspace: workspace(),
+  workspace: string,
   rev: positive,
   updatedAtRev: positive,
   directives: array(message(directiveId)),
@@ -371,7 +353,6 @@ export const stateSchema = object({
     ),
   }),
   bulletins: array(message(bulletinId)),
-  tags: array(object({ id, description: string, taskIds: array(id) })),
   tasks: array(task),
 });
 
@@ -617,3 +598,75 @@ export const writeInput = (value: unknown) =>
   validated<Envelope & { action: unknown }>(value, writeOuter);
 export const batchInput = (value: unknown) =>
   validated<Envelope & { actions: unknown }>(value, batchOuter);
+
+const relative = str(
+  rule(
+    2,
+    "INVALID_PATH",
+    (s: string) =>
+      // eslint-disable-next-line no-control-regex -- reject C0 controls in Host paths
+      !/[:\\\x00-\x1f]/.test(s) &&
+      s.split("/").every((p) => p !== "" && p !== "." && p !== ".."),
+  ),
+);
+const treePath = str(
+  rule(2, "INVALID_PATH", (s: string) => s === "" || validated(s, relative).ok),
+);
+const queryFields = {
+  stat: { path: treePath },
+  list: { path: treePath, after: optional(text), limit: optional(positive) },
+  read: { path: relative },
+  "squad.get": {},
+  "task.get": taskKey,
+  "task.list": {},
+  "bulletin.get": { bulletinId },
+  "bulletin.list": {},
+  "task.directive.get": { ...taskKey, directiveId },
+  "task.directive.list": taskKey,
+  "task.stage.get": stageKey,
+  "task.stage.list": taskKey,
+  "task.stage.gate.get": { ...stageKey, gateId: id },
+  "task.stage.gate.list": stageKey,
+  "task.stage.submission.get": { ...stageKey, submissionId: positive },
+  "task.stage.submission.list": stageKey,
+} satisfies Record<Query["type"], Fields>;
+const publicQuery = union(
+  "type",
+  Object.fromEntries(
+    Object.entries(queryFields).map(([type, fields]) => [
+      type,
+      object({ type: oneOf(type), ...fields }),
+    ]),
+  ),
+);
+const generation = str(
+  rule(3, "INVALID_VALUE", (s: string) =>
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s),
+  ),
+);
+const identity = { actor: actorSchema, expectedGeneration: generation };
+const opaque: Schema = { kind: "opaque" };
+const operation = union("kind", {
+  query: object({ kind: oneOf("query"), query: publicQuery }),
+  apply: object({ kind: oneOf("apply"), action: actionSchema }),
+});
+export const input = {
+  json: { kind: "json" } as const,
+  operation,
+  apply: object({ ...identity, action: actionSchema }),
+  batch: object({
+    actor: optional(actorSchema),
+    expectedGeneration: optional(generation),
+    operations: array(opaque),
+  }),
+  path: relative,
+  task,
+  manifest: object({
+    name: text,
+    description: string,
+    generation,
+    rev: rootRev,
+    tasks: optional(array(id)),
+    bulletins: optional(array(message(bulletinId))),
+  }),
+};

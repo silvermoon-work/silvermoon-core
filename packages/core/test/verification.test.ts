@@ -5,7 +5,7 @@ import {
   applyBatch as writeBatch,
   initial as createState,
   query as read,
-} from "@silvermoon-ai/core";
+} from "../dist/internal.js";
 import type {
   Action,
   Actor,
@@ -16,7 +16,7 @@ import type {
   State,
   Task,
   Terminal,
-} from "@silvermoon-ai/core";
+} from "../dist/internal.js";
 
 const cid = "bafybeiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const terminal = (status: Task["status"]): status is Terminal =>
@@ -100,7 +100,7 @@ const insert = (
   ...contract,
 });
 const add = (taskId: string, gate: Gate, stageId = "s"): Action => ({
-  type: "task.stage.addGate",
+  type: "task.stage.gate.add",
   taskId,
   stageId,
   gate,
@@ -170,7 +170,7 @@ const proposal = (
   stageId = "s",
   advance = 1,
 ): Action => ({
-  type: "task.submission.propose",
+  type: "task.stage.submission.propose",
   taskId,
   stageId,
   expectedTaskRev: task(s, taskId).rev,
@@ -185,7 +185,7 @@ const vote = (
   stageId = "s",
 ) =>
   ({
-    type: "task.submission.review",
+    type: "task.stage.submission.review",
     taskId,
     stageId,
     submissionId,
@@ -235,19 +235,16 @@ function invariant(s: State) {
     }
   };
   ids(s.tasks);
-  ids(s.tags);
+  assert(!Object.hasOwn(s, "tags"));
   ids(s.bulletins);
   for (const b of s.bulletins) {
     between(b.atRev);
     assert.equal(b.id, `bul-${b.atRev}`);
   }
-  for (const tag of s.tags) {
-    unique(tag.taskIds);
-    for (const id of tag.taskIds) assert(s.tasks.some((t) => t.id === id));
-  }
   const submissions: number[] = [];
   const edges = new Map<string, Set<string>>();
   for (const t of s.tasks) {
+    assert.equal(typeof t.workspace, "string");
     between(t.rev);
     between(t.updatedAtRev);
     assert(t.rev <= t.updatedAtRev);
@@ -364,6 +361,7 @@ function edge(before: State, after: State, a: Action) {
   assert.equal(after.squad.generation, before.squad.generation);
   const owned = a.type.startsWith("task.") && "taskId" in a ? a.taskId : null;
   if (a.type === "task.create") {
+    assert.equal(task(after, a.taskId).workspace, "");
     assert.equal(task(after, a.taskId).rev, rev);
     assert.equal(task(after, a.taskId).updatedAtRev, rev);
   }
@@ -373,6 +371,10 @@ function edge(before: State, after: State, a: Action) {
     if (terminal(t.status) || !a.type.startsWith("task."))
       assert.deepEqual(n, t);
     const direct = owned === t.id;
+    assert.equal(
+      n.workspace,
+      direct && a.type === "task.setWorkspace" ? a.workspace : t.workspace,
+    );
     const negative =
       direct &&
       "decision" in a &&
@@ -391,7 +393,7 @@ function edge(before: State, after: State, a: Action) {
           break;
         case "task.stage.setContract":
         case "task.stage.setProposer":
-        case "task.stage.addGate":
+        case "task.stage.gate.add":
         case "task.stage.reopen":
         case "task.stage.remove":
           invalidation = true;
@@ -422,7 +424,8 @@ function edge(before: State, after: State, a: Action) {
       invalidation ||
       negative ||
       (direct &&
-        (a.type === "task.submission.propose" || a.type === "task.raiseAndon"));
+        (a.type === "task.stage.submission.propose" ||
+          a.type === "task.raiseAndon"));
     assert.equal(n.rev, lockMoves ? rev : t.rev, `${label} task.rev`);
     const derived =
       t.status !== n.status || n.stages.some((st) => st.consensusRev === rev);
@@ -469,7 +472,7 @@ function edge(before: State, after: State, a: Action) {
       );
       const isProposal =
         direct &&
-        a.type === "task.submission.propose" &&
+        a.type === "task.stage.submission.propose" &&
         a.stageId === stage.id;
       assert.equal(
         next.submissions.length,
@@ -481,8 +484,8 @@ function edge(before: State, after: State, a: Action) {
         (direct && a.type === "task.close");
       const isVote =
         direct &&
-        (a.type === "task.submission.review" ||
-          a.type === "task.submission.check") &&
+        (a.type === "task.stage.submission.review" ||
+          a.type === "task.stage.submission.check") &&
         a.stageId === stage.id;
       const expectedLive: number | null =
         next.consensusRev !== null || invalidLive || (isVote && negative)
@@ -546,7 +549,7 @@ function edge(before: State, after: State, a: Action) {
         );
     }
   }
-  if (a.type === "task.stage.removeGate") {
+  if (a.type === "task.stage.gate.remove") {
     const old = task(before, a.taskId);
     const n = task(after, a.taskId);
     assert.equal(n.rev, old.rev);
@@ -576,7 +579,7 @@ function scenarios() {
   s = take(s, add(a, check));
   const beforeProposal = activate(s, a);
   const expected = proposal(beforeProposal, a);
-  assert(expected.type === "task.submission.propose");
+  assert(expected.type === "task.stage.submission.propose");
   reject(
     apply(beforeProposal, envelope(beforeProposal, worker("dev")), {
       ...expected,
@@ -588,6 +591,13 @@ function scenarios() {
     apply(beforeProposal, envelope(beforeProposal, worker("dev")), {
       ...expected,
       expectedTaskRev: 0,
+    }),
+    "STALE",
+  );
+  reject(
+    apply(beforeProposal, envelope(beforeProposal, worker("dev")), {
+      ...expected,
+      expectedTaskRev: -1,
     }),
     "INVALID_VALUE",
   );
@@ -649,7 +659,7 @@ function scenarios() {
   const narrowed = ["pm", "qa", "ci"].reduce(
     (x, gateId) =>
       take(x, {
-        type: "task.stage.removeGate",
+        type: "task.stage.gate.remove",
         taskId: a,
         stageId: "s",
         gateId,
@@ -663,7 +673,7 @@ function scenarios() {
   reject(apply(paused, envelope(paused, worker("pm")), pm), "NOT_ACTIVE");
   for (const gateId of ["pm", "qa", "ci"])
     paused = take(paused, {
-      type: "task.stage.removeGate",
+      type: "task.stage.gate.remove",
       taskId: a,
       stageId: "s",
       gateId,
@@ -674,7 +684,7 @@ function scenarios() {
   const failed = take(
     s,
     {
-      type: "task.submission.check",
+      type: "task.stage.submission.check",
       taskId: a,
       stageId: "s",
       gateId: "ci",
@@ -687,7 +697,7 @@ function scenarios() {
   assert.equal(task(failed, a).stages[0]!.submissions[0]!.status, "failed");
   reject(apply(failed, envelope(failed, worker("pm")), pm), "STALE");
   const narrowed2 = take(pq, {
-    type: "task.stage.removeGate",
+    type: "task.stage.gate.remove",
     taskId: a,
     stageId: "s",
     gateId: "ci",
@@ -697,7 +707,7 @@ function scenarios() {
     "consensual",
   );
   const pass: Action = {
-    type: "task.submission.check",
+    type: "task.stage.submission.check",
     taskId: a,
     stageId: "s",
     gateId: "ci",
@@ -815,12 +825,7 @@ function scenarios() {
     type: "bulletin.remove",
     bulletinId: roots.bulletins[0]!.id,
   });
-  roots = take(roots, { type: "tag.create", tagId: "stable" });
-  roots = take(roots, {
-    type: "tag.setDescription",
-    tagId: "stable",
-    description: "外部索引",
-  });
+  assert.equal(task(roots, a).workspace, "");
   roots = take(roots, {
     type: "task.setDescription",
     taskId: a,
@@ -834,9 +839,9 @@ function scenarios() {
   roots = take(roots, {
     type: "task.setWorkspace",
     taskId: a,
-    mode: "dir",
-    path: "D:\\repo",
+    workspace: "  D:\\repo/../workspace  ",
   });
+  assert.equal(task(roots, a).workspace, "  D:\\repo/../workspace  ");
   roots = take(roots, { type: "task.directive.post", taskId: a, text: "指示" });
   roots = take(roots, {
     type: "task.stage.setContract",
@@ -859,7 +864,7 @@ function scenarios() {
   roots = take(roots, add(a, review("user-review", "user")));
   roots = propose(activate(roots, a), a);
   const proxy: Action = {
-    type: "task.submission.review",
+    type: "task.stage.submission.review",
     taskId: a,
     stageId: "s",
     gateId: "user-review",
@@ -874,7 +879,7 @@ function scenarios() {
   );
   reject(
     apply(roots, envelope(roots, { kind: "user", keyId: "reserved" }), {
-      type: "task.submission.review",
+      type: "task.stage.submission.review",
       taskId: a,
       stageId: "s",
       gateId: "user-review",
@@ -885,13 +890,14 @@ function scenarios() {
     "UNSUPPORTED",
   );
   roots = take(roots, proxy);
-  roots = take(
-    roots,
-    { type: "tag.attach", tagId: "stable", taskId: a },
-    worker("dev"),
+  reject(
+    apply(roots, envelope(roots), {
+      type: "task.setWorkspace",
+      taskId: a,
+      workspace: "",
+    }),
+    "TERMINAL",
   );
-  roots = take(roots, { type: "tag.detach", tagId: "stable", taskId: a });
-  take(roots, { type: "tag.remove", tagId: "stable" });
   for (const taskId of ["con.txt", "A", "a.", "../a", "a\\b"])
     reject(
       apply(s, envelope(s), { type: "task.create", taskId }),
@@ -1048,7 +1054,7 @@ function transitionContracts() {
       `tasks/${taskId}/stages/${stageId}/sub-${submitted.squad.rev}`,
     );
     const p = proposal(base, taskId, stageId);
-    assert(p.type === "task.submission.propose");
+    assert(p.type === "task.stage.submission.propose");
     reject(
       apply(base, envelope(base, worker("dev")), {
         ...p,
@@ -1067,7 +1073,7 @@ function transitionContracts() {
   const pm = vote(a, sub, "pm", "mid");
   const rejectPm = { ...pm, decision: "reject", reason: "否决" } as const;
   const ci = {
-    type: "task.submission.check",
+    type: "task.stage.submission.check",
     taskId: a,
     stageId: "mid",
     gateId: "ci",
@@ -1325,11 +1331,6 @@ const ops = [
   "propose",
   "review",
   "check",
-  "tag",
-  "attach",
-  "detach",
-  "remove-tag",
-  "tag-desc",
   "bulletin",
   "remove-bulletin",
   "name",
@@ -1356,7 +1357,6 @@ function materialize(s: State, x: Token): [Action, Actor] {
     x.mode < 5
       ? (st?.gates.find((g) => g.kind === x.op)?.id ?? x.gate)
       : x.gate;
-  const tagId = "tag";
   switch (x.op) {
     case "create":
       return [{ type: "task.create", taskId }, assistant];
@@ -1373,7 +1373,14 @@ function materialize(s: State, x: Token): [Action, Actor] {
         assistant,
       ];
     case "workspace":
-      return [{ type: "task.setWorkspace", taskId, mode: "none" }, assistant];
+      return [
+        {
+          type: "task.setWorkspace",
+          taskId,
+          workspace: x.mode < 3 ? "" : ` opaque:${x.mode}/../名称 `,
+        },
+        x.bad === 9 ? worker("dev") : assistant,
+      ];
     case "activate":
       return [{ type: "task.activate", taskId }, assistant];
     case "deactivate":
@@ -1431,13 +1438,13 @@ function materialize(s: State, x: Token): [Action, Actor] {
         assistant,
       ];
     case "remove-gate":
-      return [{ type: "task.stage.removeGate", ...k, gateId }, assistant];
+      return [{ type: "task.stage.gate.remove", ...k, gateId }, assistant];
     case "reopen":
       return [{ type: "task.stage.reopen", ...k, reason: "重开" }, assistant];
     case "propose":
       return [
         {
-          type: "task.submission.propose",
+          type: "task.stage.submission.propose",
           ...k,
           expectedTaskRev: x.bad === 0 ? 1 : (t?.rev ?? 1),
           artifactPath: `tasks/${taskId}/stages/${stageId}/sub-${s.squad.rev + 1}`,
@@ -1449,7 +1456,7 @@ function materialize(s: State, x: Token): [Action, Actor] {
     case "review": {
       const g = st?.gates.find((g) => g.kind === "review" && g.id === gateId);
       const base = {
-        type: "task.submission.review",
+        type: "task.stage.submission.review",
         ...k,
         gateId,
         submissionId: x.bad === 0 ? 1 : sub,
@@ -1464,7 +1471,7 @@ function materialize(s: State, x: Token): [Action, Actor] {
     }
     case "check": {
       const base = {
-        type: "task.submission.check",
+        type: "task.stage.submission.check",
         ...k,
         gateId,
         submissionId: x.bad === 0 ? 1 : sub,
@@ -1476,19 +1483,6 @@ function materialize(s: State, x: Token): [Action, Actor] {
         { kind: "check" },
       ];
     }
-    case "tag":
-      return [{ type: "tag.create", tagId }, assistant];
-    case "attach":
-      return [{ type: "tag.attach", tagId, taskId }, assistant];
-    case "detach":
-      return [{ type: "tag.detach", tagId, taskId }, assistant];
-    case "remove-tag":
-      return [{ type: "tag.remove", tagId }, assistant];
-    case "tag-desc":
-      return [
-        { type: "tag.setDescription", tagId, description: "说明" },
-        assistant,
-      ];
     case "bulletin":
       return [{ type: "bulletin.post", text: "公告" }, assistant];
     case "remove-bulletin":
@@ -1599,7 +1593,7 @@ function bounded() {
         [vote("a", sub, "pm"), worker("pm")],
         [
           {
-            type: "task.stage.removeGate",
+            type: "task.stage.gate.remove",
             taskId: "a",
             stageId: "s",
             gateId: "dep",
@@ -1693,13 +1687,13 @@ fc.assert(
   ),
   { numRuns: runs, seed, ...(path === undefined ? {} : { path }) },
 );
-assert.deepEqual(seenAccept.size, 30);
+assert.deepEqual(seenAccept.size, 25);
 assert.equal(directedRejections.size, 25);
 assert([...seenReject].every((code) => directedRejections.has(code)));
 console.log(
   `fast-check：种子=${seed}，序列=${runs}，逐条裁决=${atomics - randomStart}，批次=${batches}，拒绝批次=${failedBatches}`,
 );
 console.log(
-  `成功动作种类=${seenAccept.size}/30；定向断言拒绝码=${[...directedRejections].sort().join(",")}`,
+  `成功动作种类=${seenAccept.size}/25；定向断言拒绝码=${[...directedRejections].sort().join(",")}`,
 );
 console.log("全部断言通过");

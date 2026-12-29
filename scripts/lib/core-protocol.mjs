@@ -29,11 +29,6 @@ const contract = { contractPath: path, contractDigest: digest };
 const signature = { ...stage, submissionId: positive, gateId: id };
 const priority = values("urgent", "high", "normal", "low");
 const terminal = values("completed", "closed");
-const workspaces = [
-  [{ mode: values("none") }],
-  [{ mode: values("dir"), path: text }],
-  [{ mode: values("git-worktree"), path: text }, { baseRef: text }],
-];
 const resolution = union(
   object({ kind: values("duplicate-to", "resolved-in"), refTaskId: id }),
   object({ kind: values("obsolete", "wont-fix") }),
@@ -63,18 +58,11 @@ const action = union(
   variant("squad.setDescription", { description: string }),
   variant("bulletin.post", { text }),
   variant("bulletin.remove", { bulletinId: ref("BulletinId") }),
-  variant("tag.create", { tagId: id }),
-  variant("tag.setDescription", { tagId: id, description: string }),
-  variant("tag.attach", { tagId: id, ...task }),
-  variant("tag.detach", { tagId: id, ...task }),
-  variant("tag.remove", { tagId: id }),
   variant("task.create", task),
   variant("task.setTitle", { ...task, title: text }),
   variant("task.setDescription", { ...task, description: string }),
   variant("task.setPriority", { ...task, priority }),
-  ...workspaces.map(([params, optional]) =>
-    variant("task.setWorkspace", { ...task, ...params }, optional),
-  ),
+  variant("task.setWorkspace", { ...task, workspace: string }),
   variant("task.activate", task),
   variant("task.deactivate", { ...task, reason: text }),
   variant("task.close", { ...task, resolution, reason: text }),
@@ -114,7 +102,6 @@ const action = union(
 const entities = [
   ["squad", "Squad", {}],
   ["bulletin", "Bulletin", {}, { bulletinId: ref("BulletinId") }],
-  ["tag", "Tag", {}, { tagId: id }],
   ["task", "Task", {}, task],
   ["task.directive", "Directive", task, { directiveId: ref("DirectiveId") }],
   ["task.stage", "Stage", task, { stageId: id }],
@@ -208,11 +195,6 @@ const defs = {
   Squad: object({ generation, rev, name: text, description: string }),
   Bulletin: object({ id: ref("BulletinId"), text, atRev: positive }),
   Directive: object({ id: ref("DirectiveId"), text, atRev: positive }),
-  Tag: object({
-    id,
-    description: string,
-    taskIds: { ...array(id), uniqueItems: true },
-  }),
   Task: object(
     {
       id,
@@ -222,9 +204,7 @@ const defs = {
       priority,
       rev,
       updatedAtRev: rev,
-      workspace: union(
-        ...workspaces.map(([fields, optional]) => object(fields, optional)),
-      ),
+      workspace: string,
       andon: nullable(
         object({ atRev: positive, stageId: id, taskRev: rev, reason: text }),
       ),

@@ -52,22 +52,21 @@ function invalidate(
 }
 function allowed(a: Action, actor: Actor) {
   switch (a.type) {
-    case "tag.attach":
     case "task.create":
     case "task.setTitle":
     case "task.setDescription":
       return actor.kind === "assistant" || actor.kind === "worker";
     case "task.raiseAndon":
       return actor.kind === "worker" || actor.kind === "runner";
-    case "task.submission.propose":
+    case "task.stage.submission.propose":
       return actor.kind === "worker";
-    case "task.submission.review":
+    case "task.stage.submission.review":
       return a.via === "role"
         ? actor.kind === "worker"
         : a.via === "user-proxy"
           ? actor.kind === "assistant"
           : actor.kind === "user";
-    case "task.submission.check":
+    case "task.stage.submission.check":
       return actor.kind === "check";
     default:
       return actor.kind === "assistant";
@@ -84,7 +83,7 @@ export function step(
   if (!parsed.ok) return parsed;
   const a = parsed.value.data;
   if (!allowed(a, e.actor)) return fail("FORBIDDEN");
-  if (a.type === "task.submission.review" && a.via === "user-direct")
+  if (a.type === "task.stage.submission.review" && a.via === "user-direct")
     return fail("UNSUPPORTED");
   const invalid = parsed.value.validate();
   if (invalid) return invalid;
@@ -92,8 +91,6 @@ export function step(
   if (!Number.isSafeInteger(rev)) return fail("REV_EXHAUSTED");
   const t =
     "taskId" in a ? state.tasks.find((t) => t.id === a.taskId) : undefined;
-  const tag =
-    "tagId" in a ? state.tags.find((t) => t.id === a.tagId) : undefined;
   if (a.type === "task.create" && t) return fail("ALREADY_EXISTS");
   if ("taskId" in a && a.type !== "task.create" && !t) return fail("NOT_FOUND");
   if (t && a.type.startsWith("task.") && terminal(t.status))
@@ -124,25 +121,6 @@ export function step(
       state.bulletins.splice(i, 1);
       break;
     }
-    case "tag.create":
-      if (tag) return fail("ALREADY_EXISTS");
-      if (!perform) return;
-      state.tags.push({ id: a.tagId, description: "", taskIds: [] });
-      break;
-    case "tag.setDescription":
-    case "tag.attach":
-    case "tag.detach":
-    case "tag.remove":
-      if (!tag) return fail("NOT_FOUND");
-      if (!perform) return;
-      if (a.type === "tag.setDescription") tag.description = a.description;
-      if (a.type === "tag.attach" && !tag.taskIds.includes(a.taskId))
-        tag.taskIds.push(a.taskId);
-      if (a.type === "tag.detach")
-        tag.taskIds = tag.taskIds.filter((id) => id !== a.taskId);
-      if (a.type === "tag.remove")
-        state.tags = state.tags.filter((x) => x !== tag);
-      break;
     case "task.create":
       if (!perform) return;
       state.tasks.push({
@@ -151,7 +129,7 @@ export function step(
         title: "",
         description: "",
         priority: "normal",
-        workspace: { mode: "none" },
+        workspace: "",
         rev,
         updatedAtRev: rev,
         stages: [],
@@ -176,16 +154,7 @@ export function step(
       break;
     case "task.setWorkspace": {
       if (!perform) return;
-      t!.workspace =
-        a.mode === "none"
-          ? { mode: a.mode }
-          : a.mode === "dir"
-            ? { mode: a.mode, path: a.path }
-            : {
-                mode: a.mode,
-                path: a.path,
-                ...(a.baseRef !== undefined ? { baseRef: a.baseRef } : {}),
-              };
+      t!.workspace = a.workspace;
       invalidate(t!, a, rev, 0);
       break;
     }
@@ -290,7 +259,7 @@ export function step(
       st!.proposer = a.proposer;
       invalidate(t!, a, rev, idx, true);
       break;
-    case "task.stage.addGate":
+    case "task.stage.gate.add":
       if (st!.gates.some((g) => g.id === a.gate.id))
         return fail("ALREADY_EXISTS");
       if (a.gate.kind === "ledger") {
@@ -302,7 +271,7 @@ export function step(
       st!.gates.push(a.gate);
       invalidate(t!, a, rev, idx, true);
       break;
-    case "task.stage.removeGate": {
+    case "task.stage.gate.remove": {
       const i = st!.gates.findIndex((g) => g.id === a.gateId);
       if (i < 0) return fail("NOT_FOUND");
       if (!perform) return;
@@ -314,12 +283,12 @@ export function step(
       if (!perform) return;
       invalidate(t!, a, rev, idx, true, true);
       break;
-    case "task.submission.propose":
-    case "task.submission.review":
-    case "task.submission.check": {
+    case "task.stage.submission.propose":
+    case "task.stage.submission.review":
+    case "task.stage.submission.check": {
       if (t!.status !== "active") return fail("NOT_ACTIVE");
       if (t!.andon) return fail("ANDON_ACTIVE");
-      if (a.type === "task.submission.propose") {
+      if (a.type === "task.stage.submission.propose") {
         if (e.actor.kind !== "worker" || e.actor.role !== st!.proposer)
           return fail("FORBIDDEN");
         if (t!.rev !== a.expectedTaskRev) return fail("STALE");
@@ -346,7 +315,7 @@ export function step(
         if (st !== current(t!)) return fail("NOT_CURRENT_STAGE");
         const g = st!.gates.find((g) => g.id === a.gateId);
         if (!g) return fail("NOT_FOUND");
-        if (a.type === "task.submission.review") {
+        if (a.type === "task.stage.submission.review") {
           if (g.kind !== "review") return fail("WRONG_GATE_KIND");
           if (
             a.via === "role"

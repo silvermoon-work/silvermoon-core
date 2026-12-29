@@ -1,51 +1,158 @@
-import type * as M from "./model/types.js";
-import type * as Q from "./query/index.js";
-import type { WriteResult as ResultWithState } from "./model/types.js";
+import {
+  CoreError,
+  demand,
+  rejection,
+  type Actor,
+  type Apply,
+  type Batch,
+  type Query,
+  type Answer,
+  type Operation,
+} from "./abi.js";
+import { step } from "./apply/transition.js";
+import { input, validated } from "./codec/schema.js";
+import { Overlay, storage, type WorkbenchClient } from "./host.js";
+import { validId, nonblank } from "./model/rules.js";
+import type { Action, DeepReadonly, Envelope } from "./model/types.js";
 
-export { apply, applyBatch, initial } from "./apply/index.js";
-export { query } from "./query/index.js";
-export {
-  decodeState,
-  encodeState,
-  decodeWrite,
-  encodeWrite,
-  decodeBatch,
-  encodeBatch,
-  decodeQuery,
-  encodeQuery,
-} from "./codec/index.js";
-export type { Failure, Result } from "./model/types.js";
+export { abiVersion, CoreError } from "./abi.js";
+export type * from "./abi.js";
+export type { WorkbenchClient } from "./host.js";
 export type {
-  Code,
-  Rev,
-  Uuid,
-  Cid,
-  RelPath,
-  Terminal,
-  Status,
   Priority,
+  Resolution,
+  Status,
+  Terminal,
+  Workspace,
+  Position,
+  Json,
 } from "./model/types.js";
-export type Json = M.Json;
-export type Actor = M.DeepReadonly<M.Actor>;
-export type Gate = M.DeepReadonly<M.Gate>;
-export type Action = M.DeepReadonly<M.Action>;
-export type Envelope = M.DeepReadonly<M.Envelope>;
-export type Write = M.DeepReadonly<M.Write>;
-export type Batch = M.DeepReadonly<M.Batch>;
-export type State = M.DeepReadonly<M.State>;
-export type Squad = State["squad"];
-export type Tag = State["tags"][number];
-export type Message = M.DeepReadonly<M.Message>;
-export type Task = M.DeepReadonly<M.Task>;
-export type Stage = M.DeepReadonly<M.Stage>;
-export type Submission = M.DeepReadonly<M.Submission>;
-export type Attestation = M.DeepReadonly<M.Attestation>;
-export type Workspace = M.DeepReadonly<M.Workspace>;
-export type Resolution = M.DeepReadonly<M.Resolution>;
-export type Position = M.DeepReadonly<M.Position>;
-export type Query = M.DeepReadonly<Q.Query>;
-export type Answer<T extends Query> = M.DeepReadonly<Q.Answers[T["type"]]>;
-export type WorkItem = M.DeepReadonly<Q.WorkItem>;
-export type GateProjection = M.DeepReadonly<Q.GateProjection>;
-export type { GateState, Phase } from "./query/index.js";
-export type WriteResult = ResultWithState<State>;
+export type CoreOptions = {
+  host: WorkbenchClient;
+  squad: string;
+  authorize?: (actor: Readonly<Actor>) => boolean | Promise<boolean>;
+};
+function checkActor(actor: Envelope["actor"]) {
+  demand(
+    actor.kind !== "user" && (actor.kind !== "worker" || validId(actor.role)),
+  );
+}
+function checkAction(a: DeepReadonly<Action>) {
+  if ("proposer" in a) demand(validId(a.proposer));
+  if ("gate" in a && a.gate.kind === "review")
+    demand(
+      validId(a.gate.reviewer) &&
+        (a.gate.instructions === undefined || nonblank(a.gate.instructions)),
+    );
+  if ("summary" in a) demand(nonblank(a.summary));
+  if ("via" in a) demand(a.via !== "user-direct");
+}
+function at(error: unknown, index?: number) {
+  const failure = storage(error);
+  return index === undefined
+    ? failure
+    : new CoreError(failure.code, failure.message, index);
+}
+export class SilvermoonCore {
+  readonly #options: CoreOptions;
+  constructor({ host, squad, authorize }: CoreOptions) {
+    demand(
+      typeof squad === "string" &&
+        squad.startsWith("/") &&
+        validated(squad.slice(1), input.path).ok,
+    );
+    this.#options = { host, squad, ...(authorize ? { authorize } : {}) };
+  }
+  async query<Q extends Query>(query: Q): Promise<Answer<Q>> {
+    const answers = await this.#run(
+      { operations: [{ kind: "query", query }] },
+      false,
+    );
+    return answers[0] as Answer<Q>;
+  }
+  async apply(request: Apply): Promise<null> {
+    const result = validated<Apply>(request, input.apply);
+    demand(result.ok);
+    const { actor, expectedGeneration, action } = result.value;
+    await this.#run(
+      { actor, expectedGeneration, operations: [{ kind: "apply", action }] },
+      false,
+    );
+    return null;
+  }
+  async batch(request: Batch): Promise<Answer[]> {
+    return this.#run(request, true);
+  }
+  async #run(request: Batch, indexed: boolean) {
+    const outer = validated<Batch>(request, input.batch);
+    demand(outer.ok && outer.value.operations.length > 0);
+    const operations = outer.value.operations.map((op, index) => {
+      try {
+        const result = validated<Operation>(op, input.operation);
+        demand(result.ok);
+        if (result.value.kind === "apply") checkAction(result.value.action);
+        return result.value;
+      } catch (error) {
+        throw at(error, indexed ? index : undefined);
+      }
+    });
+    const writes = operations.some((op) => op.kind === "apply");
+    const { host, squad, authorize } = this.#options;
+    const identity = outer.value;
+    demand(
+      "actor" in identity === writes &&
+        "expectedGeneration" in identity === writes,
+    );
+    if ("actor" in identity) {
+      checkActor(identity.actor);
+      if (authorize) {
+        try {
+          demand(
+            (await authorize(Object.freeze({ ...identity.actor }))) === true,
+            "FORBIDDEN",
+          );
+        } catch {
+          throw new CoreError("FORBIDDEN");
+        }
+      }
+    }
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const { headCid } = await host.content.snapshot();
+        demand(headCid, "STORAGE_ERROR");
+        const overlay = new Overlay(host, squad, headCid);
+        if ("actor" in identity)
+          demand(
+            (await overlay.manifest()).squad.generation ===
+              identity.expectedGeneration,
+            "STALE",
+          );
+        const answers: Answer[] = [];
+        for (const [index, op] of operations.entries()) {
+          try {
+            if (op.kind === "query") {
+              const copy = validated<Answer>(
+                await overlay.query(op.query),
+                input.json,
+              );
+              demand(copy.ok, "CORRUPT_STATE");
+              answers.push(copy.value);
+            } else if ("actor" in identity) {
+              const state = await overlay.prepare(op.action);
+              const error = step(state, identity, op.action, "", true);
+              if (error) throw rejection(error.code);
+              await overlay.verify(op.action, state);
+              overlay.stage(state);
+            }
+          } catch (error) {
+            throw at(error, indexed ? index : undefined);
+          }
+        }
+        if (await overlay.publish()) return answers;
+      }
+      throw new CoreError("CONFLICT");
+    } catch (error) {
+      throw storage(error);
+    }
+  }
+}

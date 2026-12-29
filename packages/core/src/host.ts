@@ -1,0 +1,472 @@
+import {
+  CoreError,
+  demand,
+  type Entry,
+  type Query,
+  type Answer,
+  type Stat,
+  type Squad,
+} from "./abi.js";
+import { readJson, writeJson } from "./codec/json.js";
+import { input, validated } from "./codec/schema.js";
+import { validState } from "./model/invariants.js";
+import { validId, nonblank } from "./model/rules.js";
+import type { State, Task, Json } from "./model/types.js";
+import type { Action } from "./abi.js";
+import { project } from "./projection.js";
+import {
+  directory,
+  fileSize,
+  compareNames,
+  type Link,
+} from "./unixfs/directory.js";
+import { readDirectory } from "./unixfs/car.js";
+
+type Target = { path: string; root: string | null };
+type Bind = {
+  kind: "bind";
+  path: string;
+  cid: string;
+  expect: { kind: "any" };
+};
+export interface WorkbenchClient {
+  readonly content: {
+    snapshot(): Promise<{ headCid: string; cursor: string }>;
+    inspect(request: {
+      target: Target;
+    }): Promise<{ cid: string; rootCid: string; node: { kind: Stat["kind"] } }>;
+    list(request: {
+      target: Target;
+      after: string | null;
+      limit: number;
+    }): Promise<{
+      cid: string;
+      rootCid: string;
+      entries: Entry[];
+      next: string | null;
+    }>;
+    commit(request: {
+      expectedHead: string;
+      changes: Bind[];
+    }): Promise<{ headCid: string; previousHead: string; cursor: string }>;
+  };
+  uploadFile(
+    bytes: Uint8Array,
+  ): Promise<{ cid: string; protectedUntil: string }>;
+  downloadCar(request: { target: Target }): Promise<{
+    rootCid: string;
+    nodeCid: string;
+    stream: AsyncIterable<unknown>;
+  }>;
+  downloadFile(request: { target: Target }): Promise<{
+    rootCid: string;
+    nodeCid: string;
+    status: 200 | 206;
+    contentLength: number;
+    stream: AsyncIterable<unknown>;
+  }>;
+}
+function hostCode(error: unknown) {
+  return error instanceof Error && "code" in error ? error.code : undefined;
+}
+export function storage(error: unknown): CoreError {
+  if (error instanceof CoreError) return error;
+  return new CoreError(
+    hostCode(error) === "content.notFound" ? "NOT_FOUND" : "STORAGE_ERROR",
+  );
+}
+type Manifest = Squad & {
+  tasks?: string[];
+  bulletins?: State["bulletins"];
+};
+const taskPath = (id: string) => `tasks/${id}/task.json`;
+const encode = (object: unknown) =>
+  new TextEncoder().encode(writeJson(object as Json));
+function base64(bytes: Uint8Array) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
+}
+function validDigest(s: string) {
+  return /^(b[a-z2-7]+|Qm[1-9A-HJ-NP-Za-km-z]{44})$/.test(s);
+}
+function validKind(kind: string) {
+  return ["file", "block", "directory", "bundle"].includes(kind);
+}
+function validTask(t: Task) {
+  return t.stages.every(
+    (s) =>
+      validId(s.proposer) &&
+      s.gates.every(
+        (g) =>
+          g.kind !== "review" ||
+          (validId(g.reviewer) &&
+            (g.instructions === undefined || nonblank(g.instructions))),
+      ) &&
+      s.submissions.every((sub) => nonblank(sub.summary)),
+  );
+}
+export class Overlay {
+  readonly host: WorkbenchClient;
+  readonly squad: string;
+  readonly root: string;
+  private state?: State;
+  private ids = new Set<string>();
+  private readonly dirty = new Map<
+    string,
+    { bytes: Uint8Array; cid?: string }
+  >();
+  private readonly bases = new Map<string, Map<string, Link>>();
+  private readonly previews = new Map<string, Link & { kind: Stat["kind"] }>();
+  private readonly directories = new Map<string, Set<string>>();
+  constructor(host: WorkbenchClient, squad: string, root: string) {
+    this.host = host;
+    this.squad = squad;
+    this.root = root;
+  }
+  private target(path: string) {
+    return {
+      root: this.root,
+      path: path ? `${this.squad}/${path}` : this.squad,
+    };
+  }
+  private async bytes(path: string) {
+    const staged = this.dirty.get(path);
+    if (staged) return staged.bytes;
+    const result = await this.host.downloadFile({ target: this.target(path) });
+    demand(
+      result.status === 200 &&
+        result.rootCid === this.root &&
+        validDigest(result.nodeCid) &&
+        Number.isSafeInteger(result.contentLength) &&
+        result.contentLength >= 0,
+      "STORAGE_ERROR",
+    );
+    const bytes = new Uint8Array(result.contentLength);
+    let offset = 0;
+    for await (const chunk of result.stream) {
+      demand(chunk instanceof Uint8Array, "STORAGE_ERROR");
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    demand(offset === bytes.length, "STORAGE_ERROR");
+    return bytes;
+  }
+  private async metadata(path: string) {
+    let bytes: Uint8Array;
+    try {
+      bytes = await this.bytes(path);
+    } catch (error) {
+      if (hostCode(error) === "content.notFound" && path !== "squad.json")
+        throw new CoreError("CORRUPT_STATE");
+      throw error;
+    }
+    try {
+      const parsed = readJson(
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      );
+      demand(parsed.ok, "CORRUPT_STATE");
+      return parsed.value;
+    } catch {
+      throw new CoreError("CORRUPT_STATE");
+    }
+  }
+  async manifest() {
+    if (this.state) return this.state;
+    const r = validated<Manifest>(
+      await this.metadata("squad.json"),
+      input.manifest,
+    );
+    demand(r.ok, "CORRUPT_STATE");
+    const { tasks = [], bulletins = [], ...squad } = r.value;
+    this.ids = new Set(tasks);
+    demand(
+      tasks.length === this.ids.size &&
+        validState({ squad, tasks: [], bulletins }),
+      "CORRUPT_STATE",
+    );
+    this.state = { squad, bulletins, tasks: [] };
+    return this.state;
+  }
+  // Load only the requested task and its invariant dependencies for point reads.
+  async load(id?: string) {
+    const state = await this.manifest();
+    const pending = new Set(id === undefined ? this.ids : [id]);
+    const loaded = new Map(state.tasks.map((t) => [t.id, t]));
+    for (const key of pending) {
+      if (loaded.has(key)) continue;
+      demand(this.ids.has(key), key === id ? "NOT_FOUND" : "CORRUPT_STATE");
+      const parsed = validated<Task>(
+        await this.metadata(taskPath(key)),
+        input.task,
+      );
+      demand(
+        parsed.ok && parsed.value.id === key && validTask(parsed.value),
+        "CORRUPT_STATE",
+      );
+      const t = parsed.value;
+      loaded.set(key, t);
+      state.tasks.push(t);
+      if (t.closure && "refTaskId" in t.closure.resolution)
+        pending.add(t.closure.resolution.refTaskId);
+      for (const s of t.stages)
+        for (const g of s.gates) if (g.kind === "ledger") pending.add(g.taskId);
+    }
+    demand(validState(state), "CORRUPT_STATE");
+    return state;
+  }
+  async prepare(a: Action) {
+    if ("taskId" in a) return this.load();
+    return this.manifest();
+  }
+  private async frozen(path: string, digest: string) {
+    try {
+      demand(
+        (await this.stat(path)).cid === digest,
+        "CORRUPT_STATE",
+        "Frozen content changed",
+      );
+    } catch (error) {
+      if (hostCode(error) === "content.notFound")
+        throw new CoreError("CORRUPT_STATE", "Missing frozen content");
+      throw error;
+    }
+  }
+  async verify(a: Action, state: State) {
+    if ("submissionId" in a || "artifactPath" in a) {
+      const stage = state.tasks
+        .find((t) => t.id === a.taskId)!
+        .stages.find((s) => s.id === a.stageId)!;
+      await this.frozen(stage.contractPath, stage.contractDigest);
+      if ("submissionId" in a) {
+        const sub = stage.submissions.find((s) => s.id === a.submissionId)!;
+        await this.frozen(sub.artifactPath, sub.artifactDigest);
+        const gate = stage.gates.find((g) => g.id === a.gateId)!;
+        if (gate.kind === "check")
+          await this.frozen(gate.bundlePath, gate.bundleDigest);
+      }
+    }
+    if (a.type === "task.create") {
+      try {
+        await this.host.content.inspect({
+          target: this.target(taskPath(a.taskId)),
+        });
+      } catch (error) {
+        if (hostCode(error) === "content.notFound") return;
+        throw error;
+      }
+      throw new CoreError(
+        "CORRUPT_STATE",
+        "Task file exists outside the index",
+      );
+    }
+    const ref =
+      "contractPath" in a
+        ? ([a.contractPath, a.contractDigest] as const)
+        : "artifactPath" in a
+          ? ([a.artifactPath, a.artifactDigest] as const)
+          : "gate" in a && a.gate.kind === "check"
+            ? ([a.gate.bundlePath, a.gate.bundleDigest] as const)
+            : null;
+    if (!ref) return;
+    const [path, digest] = ref;
+    const stat = await this.stat(path);
+    demand(
+      stat.cid === digest,
+      "INVALID_ARGUMENT",
+      "Frozen content digest mismatch",
+    );
+    if ("artifactPath" in a)
+      demand(stat.kind === "directory" || stat.kind === "bundle");
+  }
+  stage(state: State) {
+    const { squad, bulletins, tasks } = state;
+    for (const task of tasks) this.ids.add(task.id);
+    this.stageFile(
+      "squad.json",
+      encode({ ...squad, bulletins, tasks: [...this.ids] }),
+    );
+    for (const task of tasks)
+      if (task.updatedAtRev === squad.rev)
+        this.stageFile(taskPath(task.id), encode(task));
+  }
+  private stageFile(path: string, bytes: Uint8Array) {
+    this.dirty.set(path, { bytes });
+    let parent = "";
+    for (const name of path.split("/")) {
+      const children = this.directories.get(parent) ?? new Set<string>();
+      children.add(name);
+      this.directories.set(parent, children);
+      this.previews.delete(parent);
+      parent = parent ? `${parent}/${name}` : name;
+    }
+  }
+  private async base(path: string) {
+    try {
+      const { rootCid, cid, node } = await this.host.content.inspect({
+        target: this.target(path),
+      });
+      demand(
+        rootCid === this.root && validDigest(cid) && validKind(node.kind),
+        "STORAGE_ERROR",
+      );
+      return { kind: node.kind, cid };
+    } catch (error) {
+      if (hostCode(error) === "content.notFound") return;
+      throw error;
+    }
+  }
+  private async preview(path: string): Promise<Link & { kind: Stat["kind"] }> {
+    const cached = this.previews.get(path);
+    if (cached) return cached;
+    const base = await this.base(path);
+    demand(
+      !base || base.kind === "directory" || base.kind === "bundle",
+      "CORRUPT_STATE",
+    );
+    if (base && !this.bases.has(base.cid)) {
+      this.bases.set(base.cid, await readDirectory(this.host, base.cid));
+    }
+    const entries = new Map(base ? this.bases.get(base.cid) : undefined);
+    for (const name of this.directories.get(path)!) {
+      const child = path ? `${path}/${name}` : name;
+      const file = this.dirty.get(child);
+      entries.set(
+        name,
+        file
+          ? { cid: await this.upload(file), size: fileSize(file.bytes.length) }
+          : await this.preview(child),
+      );
+    }
+    const result = { ...directory(entries), kind: base?.kind ?? "directory" };
+    this.previews.set(path, result);
+    return result;
+  }
+  private async upload(file: { bytes: Uint8Array; cid?: string }) {
+    if (!file.cid) {
+      const { cid } = await this.host.uploadFile(file.bytes);
+      demand(validDigest(cid), "STORAGE_ERROR");
+      file.cid = cid;
+    }
+    return file.cid;
+  }
+  private async stat(path: string): Promise<Stat> {
+    const file = this.dirty.get(path);
+    if (file) return { kind: "file", cid: await this.upload(file) };
+    if (this.directories.has(path)) {
+      const { kind, cid } = await this.preview(path);
+      return { kind, cid };
+    }
+    const base = await this.base(path);
+    demand(base, "NOT_FOUND");
+    return base;
+  }
+  async query(q: Query): Promise<Answer> {
+    switch (q.type) {
+      case "stat":
+        return this.stat(q.path);
+      case "read":
+        return { base64: base64(await this.bytes(q.path)) };
+      case "list": {
+        const prefix = q.path ? `${q.path}/` : "";
+        const limit = Math.min(q.limit ?? 100, 100);
+        const changed = this.directories.get(q.path);
+        let page;
+        try {
+          page = await this.host.content.list({
+            target: this.target(q.path),
+            after: q.after ?? null,
+            limit,
+          });
+        } catch (error) {
+          if (!changed || hostCode(error) !== "content.notFound") throw error;
+          page = { rootCid: this.root, entries: [], next: null };
+        }
+        demand(
+          page.rootCid === this.root &&
+            page.entries.length <= limit &&
+            (page.next === null ||
+              (nonblank(page.next) && page.next !== q.after)),
+          "STORAGE_ERROR",
+        );
+        const original = new Map<string, Entry>();
+        for (const { name, kind, cid } of page.entries) {
+          demand(
+            nonblank(name) &&
+              !name.includes("/") &&
+              validated(name, input.path).ok &&
+              validDigest(cid) &&
+              validKind(kind),
+            "STORAGE_ERROR",
+          );
+          original.set(name, { name, kind, cid });
+        }
+        if (!changed)
+          return { entries: [...original.values()], next: page.next };
+        const names = new Set(original.keys());
+        for (const name of changed)
+          if (q.after === undefined || compareNames(name, q.after) > 0)
+            names.add(name);
+        const entries: Entry[] = [];
+        for (const name of [...names].sort(compareNames).slice(0, limit)) {
+          entries.push(
+            changed.has(name)
+              ? { name, ...(await this.stat(prefix + name)) }
+              : original.get(name)!,
+          );
+        }
+        return {
+          entries,
+          next:
+            names.size > limit || page.next !== null
+              ? entries.at(-1)!.name
+              : null,
+        };
+      }
+      default: {
+        const state =
+          "taskId" in q
+            ? await this.load(q.taskId)
+            : q.type === "task.list"
+              ? await this.load()
+              : await this.manifest();
+        return project(state, q);
+      }
+    }
+  }
+  async publish() {
+    const changes: Bind[] = [];
+    for (const [path, file] of this.dirty)
+      changes.push({
+        kind: "bind",
+        path: this.target(path).path,
+        cid: await this.upload(file),
+        expect: { kind: "any" },
+      });
+    if (!changes.length) return true;
+    try {
+      const receipt = await this.host.content.commit({
+        expectedHead: this.root,
+        changes,
+      });
+      demand(
+        receipt.previousHead === this.root && validDigest(receipt.headCid),
+        "COMMIT_UNKNOWN",
+      );
+      return true;
+    } catch (error) {
+      switch (hostCode(error)) {
+        case "content.headConflict":
+        case "content.pathConflict":
+          return false;
+        case "content.incomplete":
+        case "content.invalidGraph":
+        case "content.digestMismatch":
+          throw new CoreError("STORAGE_ERROR");
+        default:
+          throw new CoreError("COMMIT_UNKNOWN");
+      }
+    }
+  }
+}

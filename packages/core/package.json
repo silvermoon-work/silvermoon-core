@@ -2,7 +2,7 @@
   "name": "@silvermoon-ai/core",
   "version": "0.1.0",
   "private": false,
-  "description": "Deterministic Silvermoon Squad state transitions, queries and JSON codecs.",
+  "description": "In-process Silvermoon Squad queries and atomic state transitions over an injected IPAB Host.",
   "type": "module",
   "license": "MIT",
   "repository": {
