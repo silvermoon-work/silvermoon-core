@@ -1,0 +1,26 @@
+{
+  "name": "silvermoon-core-workspace",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "packageManager": "pnpm@11.28.12",
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "check-core": "node scripts/check-core.mjs",
+    "format-check": "node scripts/format-check.mjs",
+    "lint": "node scripts/lint.mjs",
+    "test": "node scripts/test.mjs",
+    "typecheck": "node scripts/typecheck.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.6",
+    "ajv": "6.15.0",
+    "eslint": "10.15.0",
+    "globals": "17.14.0",
+    "prettier": "3.10.1",
+    "publint": "0.3.25",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.72.2"
+  }
+}
