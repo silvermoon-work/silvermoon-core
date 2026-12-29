@@ -37,6 +37,11 @@ test("发布的协议和测试向量使用同一组方法、客体与结果定�
     assert.ok(valid(type, params), vector.name);
     assert.ok(valid("Squad", vector.initial));
     assert.ok(valid("Squad", vector.final));
+    if ("initialTasks" in vector) {
+      assert.ok(Array.isArray(vector.initialTasks));
+      for (const task of vector.initialTasks)
+        assert.ok(valid("Task", task), vector.name);
+    }
     assert.notEqual("result" in vector, "error" in vector);
     if (error) {
       assert.ok(valid("Error", error));

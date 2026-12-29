@@ -18,6 +18,8 @@ const envelope = {
 const action: Action = { type: "task.create", taskId: "example" };
 const write: Apply = { ...envelope, action };
 const q = { type: "task.get", taskId: "example" } satisfies Query;
+const contractDigest =
+  "bafybeiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const batch: Batch = {
   ...envelope,
   operations: [
@@ -38,7 +40,10 @@ const batch: Batch = {
 };
 async function smoke(): Promise<Answer<typeof q>> {
   const squad = "/demo";
-  const paths = new Map([[squad + "/squad.json", "ba"]]);
+  const paths = new Map([
+    [squad + "/squad.json", "ba"],
+    [squad + "/assets/contract", contractDigest],
+  ]);
   const files = new Map<string, Uint8Array>([
     [
       "ba",
@@ -51,9 +56,16 @@ async function smoke(): Promise<Answer<typeof q>> {
     content: {
       snapshot: () => Promise.resolve({ headCid: "bhead", cursor: "1" }),
       inspect({ target }) {
-        if (target.path !== squad + "/tasks/example/task.json")
-          throw new Error("Unexpected inspect");
-        throw Object.assign(new Error("absent"), { code: "content.notFound" });
+        const cid = paths.get(target.path);
+        if (!cid)
+          throw Object.assign(new Error("absent"), {
+            code: "content.notFound",
+          });
+        return Promise.resolve({
+          cid,
+          rootCid: target.root!,
+          node: { kind: files.has(cid) ? "file" : "directory" },
+        });
       },
       list() {
         throw new Error("Unexpected list");
@@ -113,7 +125,61 @@ async function smoke(): Promise<Answer<typeof q>> {
     if (!(error instanceof CoreError) || error.code !== "ALREADY_EXISTS")
       throw error;
   }
-  return task;
+  for (const stageId of ["original", "next"])
+    await core.apply({
+      ...envelope,
+      action: {
+        type: "task.stage.insert",
+        taskId: task.id,
+        stageId,
+        proposer: "dev",
+        contractPath: "assets/contract",
+        contractDigest,
+      },
+    });
+  await core.apply({
+    ...envelope,
+    action: { type: "task.activate", taskId: task.id },
+  });
+  await core.apply({
+    ...envelope,
+    actor: { kind: "worker", role: "dev" },
+    action: {
+      type: "task.raiseAndon",
+      taskId: task.id,
+      stageId: "original",
+      expectedTaskRev: (await core.query(q)).rev,
+      reason: "stop",
+    },
+  });
+  const { andon } = await core.query(q);
+  if (!andon) throw new Error("Missing Andon");
+  await core.apply({
+    ...envelope,
+    action: { type: "task.stage.remove", taskId: task.id, stageId: "original" },
+  });
+  const reader = new SilvermoonCore({ squad, host });
+  const edited = await reader.query(q);
+  if (
+    edited.status !== "active" ||
+    edited.stages.length !== 1 ||
+    edited.stages[0]?.id !== "next" ||
+    JSON.stringify(edited.andon) !== JSON.stringify(andon)
+  )
+    throw new Error("Historical Andon was not preserved.");
+  await reader.apply({
+    ...envelope,
+    action: {
+      type: "task.resolveAndon",
+      taskId: task.id,
+      expectedAndonRev: andon.atRev,
+      reason: "resume",
+    },
+  });
+  const resumed = await core.query(q);
+  if (resumed.andon !== null || resumed.status !== "active")
+    throw new Error("Explicit Andon resolution failed.");
+  return resumed;
 }
 function readonlyContract(task: Task) {
   // @ts-expect-error Runtime tags are not protocol queries.

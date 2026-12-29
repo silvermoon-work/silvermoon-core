@@ -206,8 +206,7 @@ function validTask(t: Task, tasks: Map<string, Task>, rev: number): boolean {
     t.andon &&
     (terminal(t.status) ||
       t.andon.taskRev >= t.andon.atRev ||
-      t.andon.atRev > t.rev ||
-      !t.stages.some((st) => st.id === t.andon?.stageId))
+      t.andon.atRev > t.rev)
   )
     return false;
   let prev = 0;

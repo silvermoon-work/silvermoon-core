@@ -10,6 +10,7 @@ import type {
   Batch,
   Query,
   Squad,
+  Task,
   WorkbenchClient,
 } from "@silvermoon-ai/core";
 
@@ -169,7 +170,9 @@ function fixture(meta: Squad = initial) {
   };
   tree.set(`${squad}/assets`, "bassets");
   const core = new api.SilvermoonCore({ host, squad });
-  return { core, calls, tree, seed, host };
+  const link = (path: string, cid: string) =>
+    heads.get(head)!.set(`${squad}/${path}`, cid);
+  return { core, calls, tree, seed, host, link };
 }
 
 await test("Runtime tags and extension files remain L1-only and untouched by Core commits", async () => {
@@ -507,6 +510,7 @@ await test("bad index, missing parents, unsafe identities, bounded retries and s
 type Vector = {
   name: string;
   initial: Squad;
+  initialTasks?: Task[];
   final: Squad;
   method: "query" | "apply" | "batch";
   params: unknown;
@@ -521,7 +525,19 @@ const vectors = JSON.parse(
 ) as Vector[];
 for (const v of vectors)
   await test(v.name, async () => {
-    const { core, calls } = fixture(v.initial);
+    const { core, calls, seed, host } = fixture(v.initial);
+    const initialTasks = v.initialTasks ?? [];
+    if (initialTasks.length) {
+      seed("squad.json", {
+        ...v.initial,
+        tasks: initialTasks.map((t) => t.id),
+      });
+      for (const task of initialTasks) {
+        assert(task.resolution === undefined && task.lastInvalidation === null);
+        assert(task.stages.every((s) => !s.submissions.length));
+        seed(`tasks/${task.id}/task.json`, { ...task, closure: null });
+      }
+    }
     const result = core[v.method](v.params as never);
     if (v.error) {
       const { code, index } = v.error;
@@ -539,8 +555,9 @@ for (const v of vectors)
       last.query.type === "task.list" &&
       Array.isArray(v.result)
         ? (v.result.at(-1) as unknown)
-        : [];
-    assert.deepEqual(await core.query({ type: "task.list" }), tasks);
+        : initialTasks;
+    const reloaded = new api.SilvermoonCore({ host, squad });
+    assert.deepEqual(await reloaded.query({ type: "task.list" }), tasks);
     assert.deepEqual(await core.query({ type: "bulletin.list" }), []);
   });
 await test("pinned L1 reads, pagination, isolation and missing paths", async () => {
@@ -843,9 +860,11 @@ await test("verify frozen content and role, project attestations, propagate ledg
   matchesSchema("task.listResult", await core.query({ type: "task.list" }));
 });
 
-async function proposed() {
-  const { core, tree, seed } = fixture();
-  const artifactPath = "tasks/a/stages/s/sub-7";
+async function proposed(withTail = false) {
+  const env = fixture();
+  const { core, tree } = env;
+  const submissionId = withTail ? 8 : 7;
+  const artifactPath = `tasks/a/stages/s/sub-${submissionId}`;
   tree.set(`${squad}/${artifactPath}`, digest);
   const gate = {
     type: "task.stage.gate.add",
@@ -869,6 +888,7 @@ async function proposed() {
         ...gate,
         gate: { id: "review", kind: "review", reviewer: "user" },
       }),
+      ...(withTail ? [write({ ...insert, stageId: "tail" })] : []),
       write({ type: "task.activate", taskId: "a" }),
     ],
   });
@@ -877,7 +897,7 @@ async function proposed() {
     action: {
       type: "task.stage.submission.propose",
       ...stage,
-      expectedTaskRev: 5,
+      expectedTaskRev: submissionId - 2,
       artifactPath,
       artifactDigest: digest,
       summary: "evidence",
@@ -886,12 +906,144 @@ async function proposed() {
   const action = {
     type: "task.stage.submission.check",
     ...stage,
-    submissionId: 7,
+    submissionId,
     gateId: "ci",
     decision: "pass",
   } as const;
-  return { core, action, seed, artifactPath };
+  return { ...env, action, artifactPath };
 }
+
+await test("historical Andon survives deletion, batch reads and same-ID re-creation", async () => {
+  const { core, host, calls, link, action: oldCheck } = await proposed(true);
+  const taskQuery = { type: "task.get", taskId: "a" } as const;
+  const stageQuery = { type: "task.stage.get", ...stage } as const;
+  const before = await core.query(taskQuery);
+  const raise = {
+    type: "task.raiseAndon",
+    ...stage,
+    expectedTaskRev: before.rev,
+    reason: "pause",
+  } as const;
+  const remove = { type: "task.stage.remove", ...stage } as const;
+  const reopen = {
+    type: "task.stage.reopen",
+    ...stage,
+    reason: "reopen",
+  } as const;
+  const change = {
+    ...insert,
+    proposer: "new-dev",
+    position: { kind: "start" },
+  } as const;
+  await core.apply({ ...worker, action: raise });
+  const stopped = await core.query(taskQuery);
+  assert(stopped.andon);
+  const resolve = {
+    type: "task.resolveAndon",
+    taskId: "a",
+    expectedAndonRev: stopped.andon.atRev,
+    reason: "resume",
+  } as const;
+  const commits = calls.commits;
+  await assert.rejects(
+    core.batch({
+      ...auth,
+      operations: [
+        write(remove),
+        read(taskQuery),
+        write({ ...resolve, expectedAndonRev: resolve.expectedAndonRev - 1 }),
+      ],
+    }),
+    { code: "STALE", index: 2 },
+  );
+  assert.equal(calls.commits, commits);
+  assert.deepEqual(await core.query(taskQuery), stopped);
+  const [removed] = await core.batch({
+    ...auth,
+    operations: [write(remove), read(taskQuery)],
+  });
+  assert(removed && "andon" in removed);
+  assert.deepEqual(removed.andon, stopped.andon);
+  const reloaded = new api.SilvermoonCore({ host, squad });
+  assert.deepEqual(await reloaded.query(taskQuery), removed);
+  await assert.rejects(reloaded.query(stageQuery), { code: "NOT_FOUND" });
+  const [missingAgain, rebuilt, renewed] = await reloaded.batch({
+    ...auth,
+    operations: [
+      write(change),
+      write(remove),
+      read(taskQuery),
+      write(change),
+      read(taskQuery),
+      write(reopen),
+      read(taskQuery),
+    ],
+  });
+  assert(missingAgain && "stages" in missingAgain);
+  assert.deepEqual(missingAgain.andon, stopped.andon);
+  assert.deepEqual(
+    missingAgain.stages.map((s) => s.id),
+    ["tail"],
+  );
+  for (const result of [rebuilt, renewed]) {
+    assert(result && "andon" in result);
+    assert.deepEqual(result.andon, stopped.andon);
+    const newStage = result.stages[0];
+    assert(newStage);
+    assert.equal(newStage.proposer, "new-dev");
+    assert.deepEqual(newStage.gates, []);
+    assert.deepEqual(newStage.submissions, []);
+    assert.equal(newStage.activeSubmissionId, null);
+    assert.equal(newStage.consensusRev, null);
+  }
+  assert.equal(calls.commits, commits + 2);
+
+  const checkGate = {
+    id: "ci",
+    kind: "check",
+    bundlePath: "assets/contract",
+    bundleDigest: digest,
+    params: {},
+  } as const;
+  await reloaded.apply({
+    ...auth,
+    action: { type: "task.stage.gate.add", ...stage, gate: checkGate },
+  });
+  const newWorker = { ...worker, actor: { ...worker.actor, role: "new-dev" } };
+  const checker = { ...auth, actor: { kind: "check" } } as const;
+  const proposal = async () => {
+    const artifactPath = `tasks/a/stages/s/sub-${(await core.query(get)).rev + 1}`;
+    link(artifactPath, digest);
+    return {
+      type: "task.stage.submission.propose",
+      ...stage,
+      expectedTaskRev: (await core.query(taskQuery)).rev,
+      artifactPath,
+      artifactDigest: digest,
+      summary: "new",
+    } as const;
+  };
+  await assert.rejects(core.apply({ ...newWorker, action: await proposal() }), {
+    code: "INVALID_STATE",
+  });
+  await core.apply({ ...auth, action: resolve });
+  await core.apply({ ...newWorker, action: await proposal() });
+  const current = (await core.query(taskQuery)).stages[0]!;
+  assert.equal(current.submissions[0]?.prevSubmissionId, null);
+  assert(
+    current.activeSubmissionId &&
+      current.activeSubmissionId > oldCheck.submissionId,
+  );
+  await assert.rejects(core.apply({ ...checker, action: oldCheck }), {
+    code: "STALE",
+  });
+  assert.deepEqual((await core.query(taskQuery)).stages[0], current);
+  await core.apply({
+    ...checker,
+    action: { ...oldCheck, submissionId: current.activeSubmissionId },
+  });
+  assert((await core.query(taskQuery)).stages[0]?.consensusRev);
+});
 await test("check requires its actor and exact frozen inputs", async () => {
   const { core, action, seed, artifactPath } = await proposed();
   await assert.rejects(core.apply({ ...worker, action }), {
@@ -914,4 +1066,199 @@ await test("removing the last pending gate preserves a successful check", async 
   assert.deepEqual(task.stages[0]?.submissions[0]?.attestations, {
     ci: { decision: "pass" },
   });
+});
+
+await test("Andon actor, revision, evidence and terminal boundaries", async () => {
+  const { core, action: check, calls } = await proposed();
+  const query = { type: "task.get", taskId: "a" } as const;
+  const initialTask = await core.query(query);
+  const raise = {
+    type: "task.raiseAndon",
+    ...stage,
+    reason: "pause",
+    expectedTaskRev: initialTask.rev,
+  } as const;
+  const runner = { ...auth, actor: { kind: "runner" } } as const;
+  const checker = { ...auth, actor: { kind: "check" } } as const;
+  const resolve = (expectedAndonRev: number) =>
+    ({
+      type: "task.resolveAndon",
+      taskId: "a",
+      expectedAndonRev,
+      reason: "resume",
+    }) as const;
+  let commits = calls.commits;
+  await assert.rejects(core.apply({ ...auth, action: resolve(1) }), {
+    code: "INVALID_STATE",
+  });
+  for (const actor of [auth, checker])
+    await assert.rejects(core.apply({ ...actor, action: raise }), {
+      code: "FORBIDDEN",
+    });
+  assert.equal(calls.commits, commits);
+  assert.deepEqual(await core.query(query), initialTask);
+  await core.apply({ ...runner, action: raise });
+  const stopped = await core.query(query);
+  assert(stopped.andon);
+  const resume = resolve(stopped.andon.atRev);
+  commits = calls.commits;
+  for (const actor of [worker, runner, checker])
+    await assert.rejects(core.apply({ ...actor, action: resume }), {
+      code: "FORBIDDEN",
+    });
+  await assert.rejects(
+    core.batch({
+      ...worker,
+      operations: [
+        write({
+          type: "task.setDescription",
+          taskId: "a",
+          description: "rollback",
+        }),
+        read(query),
+        write(resume),
+      ],
+    }),
+    { code: "FORBIDDEN", index: 2 },
+  );
+  await assert.rejects(core.apply({ ...checker, action: check }), {
+    code: "INVALID_STATE",
+  });
+  await assert.rejects(
+    core.apply({
+      ...auth,
+      action: {
+        type: "task.stage.submission.review",
+        ...stage,
+        submissionId: check.submissionId,
+        gateId: "review",
+        via: "user-proxy",
+        confirmation: "confirmed",
+        decision: "approve",
+      },
+    }),
+    { code: "INVALID_STATE" },
+  );
+  assert.equal(calls.commits, commits);
+  assert.deepEqual(await core.query(query), stopped);
+  await core.apply({ ...auth, action: resume });
+  const resumed = await core.query(query);
+  const resumedStage = resumed.stages[0];
+  assert(resumedStage);
+  assert.equal(resumedStage.activeSubmissionId, null);
+  assert.equal(resumedStage.submissions[0]?.status, "superseded");
+  await core.apply({
+    ...worker,
+    action: { ...raise, expectedTaskRev: resumed.rev },
+  });
+  const stoppedAgain = await core.query(query);
+  await assert.rejects(core.apply({ ...auth, action: resume }), {
+    code: "STALE",
+  });
+  assert.deepEqual(await core.query(query), stoppedAgain);
+  const close = {
+    type: "task.close",
+    taskId: "a",
+    resolution: { kind: "obsolete" },
+    reason: "retired",
+  } as const;
+  await assert.rejects(core.apply({ ...worker, action: close }), {
+    code: "FORBIDDEN",
+  });
+  await core.apply({ ...auth, action: close });
+  const closed = await core.query(query);
+  assert.equal(closed.status, "closed");
+  assert.equal(closed.andon, null);
+  assert.deepEqual(closed.resolution, close.resolution);
+  assert.equal(closed.reason, close.reason);
+  assert.equal(closed.stages[0]?.consensusRev, null);
+  commits = calls.commits;
+  for (const action of [
+    resume,
+    insert,
+    { type: "task.activate", taskId: "a" },
+  ] as const)
+    await assert.rejects(core.apply({ ...auth, action }), { code: "TERMINAL" });
+  assert.equal(calls.commits, commits);
+  assert.deepEqual(await core.query(query), closed);
+});
+
+await test("deleting the final pending stage cannot complete a stopped task", async () => {
+  const { core, action: check, calls } = await proposed(true);
+  const query = { type: "task.get", taskId: "a" } as const;
+  const tail = { ...stage, stageId: "tail" };
+  await core.apply({ ...auth, actor: { kind: "check" }, action: check });
+  await core.apply({
+    ...auth,
+    action: { type: "task.stage.gate.remove", ...stage, gateId: "review" },
+  });
+  const ready = await core.query(query);
+  await core.apply({
+    ...worker,
+    action: {
+      type: "task.raiseAndon",
+      ...tail,
+      expectedTaskRev: ready.rev,
+      reason: "pause",
+    },
+  });
+  const stopped = await core.query(query);
+  assert(stopped.andon);
+  const remove = { type: "task.stage.remove", ...tail } as const;
+  const resolve = {
+    type: "task.resolveAndon",
+    taskId: "a",
+    expectedAndonRev: stopped.andon.atRev,
+    reason: "resume",
+  } as const;
+  const commits = calls.commits;
+  const [trimmed] = await core.batch({
+    ...auth,
+    operations: [write(remove), read(query)],
+  });
+  assert(trimmed && "stages" in trimmed);
+  assert.equal(trimmed.status, "active");
+  assert.deepEqual(trimmed.andon, stopped.andon);
+  assert.deepEqual(trimmed.stages, ready.stages.slice(0, 1));
+  await assert.rejects(
+    core.batch({
+      ...auth,
+      operations: [write(resolve), read(query), write(insert)],
+    }),
+    { code: "TERMINAL", index: 2 },
+  );
+  assert.equal(calls.commits, commits + 1);
+  assert.deepEqual(await core.query(query), trimmed);
+  const [paused, edited, reactivated, completed] = await core.batch({
+    ...auth,
+    operations: [
+      write({ type: "task.deactivate", taskId: "a", reason: "pause" }),
+      read(query),
+      write({
+        type: "task.setDescription",
+        taskId: "a",
+        description: "edited",
+      }),
+      read(query),
+      write({ type: "task.activate", taskId: "a" }),
+      read(query),
+      write(resolve),
+      read(query),
+    ],
+  });
+  for (const [result, status] of [
+    [paused, "backlog"],
+    [edited, "backlog"],
+    [reactivated, "active"],
+  ] as const) {
+    assert(result && "stages" in result);
+    assert.equal(result.status, status);
+    assert.deepEqual(result.andon, stopped.andon);
+  }
+  assert(completed && "stages" in completed);
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.andon, null);
+  assert.deepEqual(completed.stages, trimmed.stages);
+  assert.deepEqual(await core.query(query), completed);
+  assert.equal(calls.commits, commits + 2);
 });
