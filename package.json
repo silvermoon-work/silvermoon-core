@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@silvermoon-work/devtool.publish-gate": "0.2.0",
     "@types/node": "26.6.6",
     "ajv": "6.15.0",
     "eslint": "10.15.0",

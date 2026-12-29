@@ -1,6 +1,6 @@
 # Silvermoon Core
 
-`@silvermoon-work/silvermoon-core`
+`@silvermoon-ai/core`
 提供 ESM 和 TypeScript 声明。它以一份 Squad 逻辑快照为输入，对请求做确定性裁决；现有
 `silvermoon` CLI 不加载本包，CLI 及账本格式不变。
 
@@ -12,7 +12,7 @@ import {
   encodeState,
   initial,
   query,
-} from "@silvermoon-work/silvermoon-core";
+} from "@silvermoon-ai/core";
 
 const generation = "00000000-0000-4000-8000-000000000001";
 const envelope = {
@@ -118,9 +118,9 @@ CIDv1 摘要**形状**，不计算或验证内容；世代来自调用方。认�
 #7 的定向契约、深度 5 有界搜索、512 张五任务 DAG 独立判定与至少 6000 条状态化序列；另测文本与对象边界、查询、深度及真实 tarball。工程命令（在仓库根执行）：
 
 ```sh
-pnpm --filter @silvermoon-work/silvermoon-core check
-pnpm --filter @silvermoon-work/silvermoon-core test-mutations
-pnpm --filter @silvermoon-work/silvermoon-core check-consumer
+pnpm --filter @silvermoon-ai/core check
+pnpm --filter @silvermoon-ai/core test-mutations
+pnpm --filter @silvermoon-ai/core check-consumer
 ```
 
 后两条用于变异和独立消费者验证；先完成 `build` 或

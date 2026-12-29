@@ -1,10 +1,10 @@
 # Silvermoon Core
 
 本仓库维护两个面向 npm 公开分发的包，不包含 CLI 或 Runner。根工作区保持私有。
-此处只配置包和本地打包检查，不代表版本已经发布。GitHub 仓库仍为私有。
+配置[发布工作流](CONTRIBUTING.md#发布前置条件)不代表版本已经发布。GitHub 仓库仍为私有。
 
-- [@silvermoon-work/silvermoon-core](packages/core/README.md)：基于 Squad 快照进行确定性裁决、查询和编解码。
-- [@silvermoon-work/silvermoon-core-protocol](packages/core-protocol/README.md)：进程内 JSON
+- [@silvermoon-ai/core](packages/core/README.md)：基于 Squad 快照进行确定性裁决、查询和编解码。
+- [@silvermoon-ai/core-protocol](packages/core-protocol/README.md)：进程内 JSON
   ABI、Schema 和一致性向量。
 
 协议测试检查 Schema 和向量，不代表 Core 已实现协议中的全部接口。
@@ -14,8 +14,8 @@
 待各包正式发布后按需安装，二者互不依赖：
 
 ```sh
-npm install @silvermoon-work/silvermoon-core
-npm install @silvermoon-work/silvermoon-core-protocol
+npm install @silvermoon-ai/core
+npm install @silvermoon-ai/core-protocol
 ```
 
 发布前可在对应包目录运行 `pnpm pack`，在消费项目中用 `npm install` 加本地

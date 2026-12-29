@@ -25,10 +25,9 @@ jobs:
           cache: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
-      - run: pnpm --filter @silvermoon-work/silvermoon-core test-mutations
-      - run: pnpm --filter @silvermoon-work/silvermoon-core check-consumer
-      - run:
-          pnpm --filter @silvermoon-work/silvermoon-core-protocol check-consumer
+      - run: pnpm --filter @silvermoon-ai/core test-mutations
+      - run: pnpm --filter @silvermoon-ai/core check-consumer
+      - run: pnpm --filter @silvermoon-ai/core-protocol check-consumer
   compatibility:
     name: Node.js ${{ matrix.node-version }}
     runs-on: ubuntu-latest
@@ -63,3 +62,15 @@ jobs:
             echo "::error::Every required daily validation job and matrix must succeed."
             exit 1
           fi
+  # publish-gate 0.2.0's main-push mode requires this exact job and step.
+  release-verification:
+    name: Release verification (v1)
+    needs: [ci-verification]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm required checks succeeded
+        env:
+          CI_RESULT: ${{ needs.ci-verification.result }}
+        run: test "$CI_RESULT" = success

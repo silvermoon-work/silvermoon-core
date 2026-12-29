@@ -1,14 +1,14 @@
 # Silvermoon Core ABI 0.1.0
 
-`@silvermoon-work/silvermoon-core-protocol` 提供 ESM 和 TypeScript 声明：
+`@silvermoon-ai/core-protocol` 提供 ESM 和 TypeScript 声明：
 
 ```js
-import { schema, vectors } from "@silvermoon-work/silvermoon-core-protocol";
+import { schema, vectors } from "@silvermoon-ai/core-protocol";
 console.log(schema.$id, vectors.length);
 ```
 
-也可分别读取 `@silvermoon-work/silvermoon-core-protocol/schema.json` 和
-`@silvermoon-work/silvermoon-core-protocol/vectors.json`。Node.js 直接导入 JSON
+也可分别读取 `@silvermoon-ai/core-protocol/schema.json` 和
+`@silvermoon-ai/core-protocol/vectors.json`。Node.js 直接导入 JSON
 时使用 `with { type: "json" }`，TypeScript 使用 `NodeNext` 和
 `resolveJsonModule`。
 

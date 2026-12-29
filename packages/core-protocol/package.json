@@ -1,5 +1,5 @@
 {
-  "name": "@silvermoon-work/silvermoon-core-protocol",
+  "name": "@silvermoon-ai/core-protocol",
   "version": "0.1.0",
   "private": false,
   "description": "Silvermoon Core JSON ABI schema and conformance vectors.",
@@ -41,6 +41,7 @@
     "build": "node scripts/build.mjs",
     "check-consumer": "node scripts/check-consumer.mjs",
     "lint-package": "node scripts/lint-package.mjs",
-    "prepack": "node scripts/prepack.mjs"
+    "prepack": "node scripts/prepack.mjs",
+    "prepublishOnly": "node scripts/prepublishOnly.mjs"
   }
 }

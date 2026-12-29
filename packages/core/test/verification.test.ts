@@ -5,7 +5,7 @@ import {
   applyBatch as writeBatch,
   initial as createState,
   query as read,
-} from "@silvermoon-work/silvermoon-core";
+} from "@silvermoon-ai/core";
 import type {
   Action,
   Actor,
@@ -16,7 +16,7 @@ import type {
   State,
   Task,
   Terminal,
-} from "@silvermoon-work/silvermoon-core";
+} from "@silvermoon-ai/core";
 
 const cid = "bafybeiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const terminal = (status: Task["status"]): status is Terminal =>

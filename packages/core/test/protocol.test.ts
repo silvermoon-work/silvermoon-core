@@ -13,7 +13,7 @@ import {
   encodeWrite,
   initial,
   query,
-} from "@silvermoon-work/silvermoon-core";
+} from "@silvermoon-ai/core";
 import type {
   Action,
   Actor,
@@ -22,7 +22,7 @@ import type {
   Result,
   State,
   Write,
-} from "@silvermoon-work/silvermoon-core";
+} from "@silvermoon-ai/core";
 
 const generation = "00000000-0000-4000-8000-000000000001";
 const older = "00000000-0000-4000-8000-000000000002";

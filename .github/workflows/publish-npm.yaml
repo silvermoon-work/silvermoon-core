@@ -1,0 +1,87 @@
+name: Publish npm package
+on:
+  push:
+    tags:
+      - "@silvermoon-ai/core@*"
+      - "@silvermoon-ai/core-protocol@*"
+  workflow_dispatch:
+    inputs:
+      package:
+        description: One package to validate (dry-run only)
+        required: true
+        type: choice
+        options:
+          - "@silvermoon-ai/core"
+          - "@silvermoon-ai/core-protocol"
+      version:
+        description: Exact version matching package.json
+        required: true
+        type: string
+      sha:
+        description: Exact main SHA matching this dispatch
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: npm-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    name: Verify and publish one package
+    if: >-
+      github.repository == 'silvermoon-work/silvermoon-core' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref ==
+      'refs/heads/main') || (github.event_name == 'push' && github.ref_type ==
+      'tag' && github.event.created && !github.event.deleted &&
+      !github.event.forced))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      PACKAGE_INPUT: ${{ inputs.package }}
+      TARGET_VERSION: ${{ inputs.version }}
+      TARGET_SHA: ${{ inputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require exact checkout on main history
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6
+      - run: pnpm install --frozen-lockfile
+      - name: Select one declared package
+        id: target
+        run: pnpm exec node scripts/lib/release-target.mjs
+      - name: Build and lint selected package
+        env:
+          PACKAGE_DIR: ${{ steps.target.outputs.directory }}
+        run: |
+          pnpm --dir "$PACKAGE_DIR" run build
+          pnpm --dir "$PACKAGE_DIR" run lint-package
+      - name: Publish through the installed lifecycle gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PACKAGE_DIR: ${{ steps.target.outputs.directory }}
+          PNPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+          PNPM_CONFIG_ACCESS: public
+          PNPM_CONFIG_TAG: ${{ steps.target.outputs.channel }}
+          PNPM_CONFIG_PROVENANCE: "true"
+          PNPM_CONFIG_DRY_RUN: ${{ steps.target.outputs.dryRun }}
+          PNPM_CONFIG_IGNORE_SCRIPTS: "false"
+        run: |
+          case "$GITHUB_EVENT_NAME:$PNPM_CONFIG_DRY_RUN" in
+            workflow_dispatch:true) pnpm --dir "$PACKAGE_DIR" publish --no-git-checks --dry-run ;;
+            push:false) pnpm --dir "$PACKAGE_DIR" publish --no-git-checks ;;
+            *) exit 1 ;;
+          esac
