@@ -7,6 +7,7 @@
   "scripts": {
     "check": "node scripts/check.mjs",
     "check-core": "node scripts/check-core.mjs",
+    "check-protocol": "node scripts/check-protocol.mjs",
     "format-check": "node scripts/format-check.mjs",
     "lint": "node scripts/lint.mjs",
     "test": "node scripts/test.mjs",

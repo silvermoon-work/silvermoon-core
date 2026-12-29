@@ -27,6 +27,8 @@ jobs:
       - run: pnpm check
       - run: pnpm --filter @silvermoon-work/silvermoon-core test-mutations
       - run: pnpm --filter @silvermoon-work/silvermoon-core check-consumer
+      - run:
+          pnpm --filter @silvermoon-work/silvermoon-core-protocol check-consumer
   compatibility:
     name: Node.js ${{ matrix.node-version }}
     runs-on: ubuntu-latest

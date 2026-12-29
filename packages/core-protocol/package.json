@@ -1,15 +1,46 @@
 {
   "name": "@silvermoon-work/silvermoon-core-protocol",
   "version": "0.1.0",
-  "private": true,
+  "private": false,
+  "description": "Silvermoon Core JSON ABI schema and conformance vectors.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/silvermoon-work/silvermoon-core.git",
+    "directory": "packages/core-protocol"
+  },
+  "homepage": "https://github.com/silvermoon-work/silvermoon-core/tree/main/packages/core-protocol#readme",
+  "bugs": {
+    "url": "https://github.com/silvermoon-work/silvermoon-core/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "types": "./dist/index.d.ts",
   "engines": {
     "node": "^22.15.0 || >=23.5.0"
   },
   "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
     "./schema.json": "./schema.json",
     "./vectors.json": "./vectors.json",
     "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/",
+    "src/",
+    "schema.json",
+    "vectors.json"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check-consumer": "node scripts/check-consumer.mjs",
+    "lint-package": "node scripts/lint-package.mjs",
+    "prepack": "node scripts/prepack.mjs"
   }
 }

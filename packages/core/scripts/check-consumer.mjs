@@ -1,18 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, readdirSync } from "node:fs";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import manifest from "../package.json" with { type: "json" };
+import { checkConsumer } from "../../../scripts/lib/check-consumer.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const forbidden = new Set([
@@ -83,70 +75,6 @@ function scan(directory) {
   console.log(`Host isolation: ${files.length} files scanned in ${directory}.`);
 }
 
-const temp = mkdtempSync(join(tmpdir(), "silvermoon-core-consumer-"));
-try {
-  assert.equal(manifest.private, true);
-  assert(
-    !("bin" in manifest) &&
-      !("dependencies" in manifest) &&
-      !("peerDependencies" in manifest),
-  );
-  assert.deepEqual(Object.keys(manifest.exports).sort(), [
-    ".",
-    "./package.json",
-  ]);
-  scan(join(root, "src"));
-  scan(join(root, "dist"));
-
-  const pnpm = process.env.npm_execpath;
-  assert(pnpm, "Use pnpm to run check-consumer.");
-  const run = (cwd, command, ...args) => {
-    console.log(`> ${command} ${args.join(" ")}`);
-    const child = spawnSync(command, args, { cwd, stdio: "inherit" });
-    if (child.error) throw child.error;
-    assert.equal(child.status, 0);
-  };
-  const manager = /\.[cm]?js$/i.test(pnpm) ? [process.execPath, pnpm] : [pnpm];
-  run(root, ...manager, "pack", "--pack-destination", temp);
-  const [tarball, ...other] = readdirSync(temp).filter((f) =>
-    f.endsWith(".tgz"),
-  );
-  assert(tarball && other.length === 0);
-  writeFileSync(
-    join(temp, "package.json"),
-    JSON.stringify({
-      name: "core-isolated-consumer",
-      private: true,
-      type: "module",
-      dependencies: { [manifest.name]: `file:./${tarball}` },
-    }),
-  );
-  cpSync(join(root, "test/fixtures/consumer.mts"), join(temp, "consumer.mts"));
-  run(
-    temp,
-    ...manager,
-    "install",
-    "--offline",
-    "--ignore-workspace",
-    "--ignore-scripts",
-    "--no-lockfile",
-  );
-  run(
-    temp,
-    process.execPath,
-    fileURLToPath(
-      new URL("bin/tsc", import.meta.resolve("typescript/package.json")),
-    ),
-    "--ignoreConfig",
-    "--noEmit",
-    "--strict",
-    "--target",
-    "ES2022",
-    "--module",
-    "NodeNext",
-    "consumer.mts",
-  );
-  run(temp, process.execPath, "consumer.mts");
-} finally {
-  rmSync(temp, { recursive: true, force: true });
-}
+scan(join(root, "src"));
+scan(join(root, "dist"));
+checkConsumer(root, manifest);

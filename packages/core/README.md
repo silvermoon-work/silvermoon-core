@@ -1,7 +1,7 @@
 # Silvermoon Core
 
 `@silvermoon-work/silvermoon-core`
-是私有工作区包。它以一份 Squad 逻辑快照为输入，对请求做确定性裁决；现有
+提供 ESM 和 TypeScript 声明。它以一份 Squad 逻辑快照为输入，对请求做确定性裁决；现有
 `silvermoon` CLI 不加载本包，CLI 及账本格式不变。
 
 ```ts
