@@ -149,6 +149,8 @@ export class Overlay {
   readonly squad: string;
   readonly root: string;
   private original?: { state: State; rev: number; ids: ReadonlySet<string> };
+  // An action can remove a stage before another task from the same root is read.
+  private readonly originalSubmissionIds = new Set<number>();
   private ids = new Set<string>();
   private readonly dirty = new Map<
     string,
@@ -265,9 +267,14 @@ export class Overlay {
       state.tasks.push(t);
       if (t.closure && "refTaskId" in t.closure.resolution)
         includeHistorical(t.closure.resolution.refTaskId);
-      for (const s of t.stages)
+      for (const s of t.stages) {
+        for (const sub of s.submissions) {
+          demand(!this.originalSubmissionIds.has(sub.id), "CORRUPT_STATE");
+          this.originalSubmissionIds.add(sub.id);
+        }
         for (const g of s.gates)
           if (g.kind === "ledger") includeHistorical(g.taskId);
+      }
     }
     demand(validState(state), "CORRUPT_STATE");
     return state;
@@ -295,7 +302,7 @@ export class Overlay {
         "Frozen content changed",
       );
     } catch (error) {
-      if (hostCode(error) === "content.notFound")
+      if (error instanceof CoreError && error.code === "NOT_FOUND")
         throw new CoreError("CORRUPT_STATE", "Missing frozen content");
       throw error;
     }
