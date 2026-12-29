@@ -57,7 +57,12 @@ async function example(host: WorkbenchClient) {
 - 可信准备层先冻结契约、检查包和提交，生成真实 CID 与受限路径。提交目录必须为
   `tasks/<taskId>/stages/<stageId>/sub-<本步版本>`，不带末尾斜杠。Core 在固定根对引用执行
   `content.inspect`，比较实际 CID，再用同一头提交。提案和签收复核契约，签收还复核交付物和相关检查包。
-  冲突后不会重写路径或逻辑前置条件。
+  **Worker 不预测 `nextRev`**，只向可信调用层交付内容和任务锁。协议的 `propose`
+  要求显式 `artifactPath`，因此调用层须按所见 `squad.rev + 本批此前写入数 + 1`
+  准备目录，不能用 `task.rev`
+  推算。若其他写入抢先推进小队版本，原路径可能不再匹配；
+  Core 不会重写路径或逻辑前置条件。调用层须在确定未提交后重新读取并准备，
+  未引用的预冻结目录由调用层清理。预冻结先于账本事务，不属于同一次原子提交。
   可信层须保护冻结路径不被外部覆盖。Host 不提供 Worker 身份证明或任意本地目录冻结接口。
 
 ## 快照与提交
@@ -77,9 +82,14 @@ async function example(host: WorkbenchClient) {
 `next`，单页最多 100 条；同一批次的各页共用根，跨调用不会延续快照。
 `read` 返回带填充的标准 Base64。批内可读取新元数据字节，文件 CID 由 `uploadFile`
 返回。
-Host 0.3.x 没有预览修改后目录 CID 的接口，`uploadCar` / `downloadCar`
-不等于目录预演；批内对受影响目录的 `stat` 或需要其子目录新 CID 的 `list`
-会报 `STORAGE_ERROR` 并取消整批，而非返回旧值或提前提交。
+写后 `stat`、`list` 通过本地 UnixFS 目录合成读取变化，包括新建的父目录。
+按照 IPAB Kernel ABI 1.0 §4.1 和 §4.3，按需从 `downloadCar`
+的首条记录读取并核对目录块，
+取出原链接及累计字节数 `Tsize`
+后即停止消费流；分片目录还按 CID 读取 HAMT 子分片。
+不遍历未变交付物，复用其链接，按 UTF-8 排序和 256 KiB 阈值重建变更路径上的目录，
+每次写入只使涉及的祖先缓存失效。分页将变更的直接子项与 Host 页面合并。
+预览不发布临时根；中间目录 CID 是内容标识，不承诺已在 Host 中持久化。
 
 ## 验证
 

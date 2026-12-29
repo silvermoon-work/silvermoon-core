@@ -108,7 +108,8 @@ function fixture(meta: Squad = initial) {
             ...resolve({ ...target, path: `${squad}/${name}` }),
           }))
           .map(({ name, cid, node }) => ({ name, cid, kind: node.kind }));
-        const start = after ? 1 : 0;
+        const start =
+          after === null ? 0 : all.filter((e) => e.name <= after).length;
         return Promise.resolve({
           rootCid,
           cid,
@@ -150,6 +151,9 @@ function fixture(meta: Squad = initial) {
       files.set(cid, source);
       return Promise.resolve({ cid, protectedUntil: "1" });
     },
+    downloadCar() {
+      throw new Error("No CAR available");
+    },
     downloadFile({ target }) {
       calls.downloads.push(target);
       const { rootCid, cid } = resolve(target);
@@ -169,7 +173,7 @@ function fixture(meta: Squad = initial) {
 }
 
 await test("public collection queries and changed file CIDs reflect their own step", async () => {
-  const { core, calls } = fixture();
+  const { core, calls, host } = fixture();
   const results = await core.batch({
     ...auth,
     operations: [
@@ -197,6 +201,21 @@ await test("public collection queries and changed file CIDs reflect their own st
     await core.query({ type: "task.stage.get", ...stage }),
   ]);
   assert.equal(calls.commits, 1);
+  const inspect = host.content.inspect.bind(host.content);
+  host.content.inspect = (request) =>
+    request.target.path === `${squad}/tasks`
+      ? Promise.resolve({
+          rootCid: request.target.root!,
+          cid: digest,
+          node: { kind: "directory" },
+        })
+      : inspect(request);
+  host.downloadCar = () =>
+    Promise.resolve({
+      rootCid: digest,
+      nodeCid: digest,
+      stream: Readable.from([Buffer.of(1, 2, 110)]),
+    });
   await assert.rejects(
     core.batch({
       ...auth,

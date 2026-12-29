@@ -64,6 +64,9 @@ async function smoke(): Promise<Answer<typeof q>> {
       files.set(cid, bytes);
       return Promise.resolve({ cid, protectedUntil: "0" });
     },
+    downloadCar() {
+      throw new Error("Unexpected CAR access");
+    },
     downloadFile({ target }) {
       const nodeCid = paths.get(target.path)!;
       const bytes = files.get(nodeCid)!;

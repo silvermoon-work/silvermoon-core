@@ -14,6 +14,13 @@ import { validId, nonblank } from "./model/rules.js";
 import type { State, Task, Json } from "./model/types.js";
 import type { Action } from "./abi.js";
 import { project } from "./projection.js";
+import {
+  directory,
+  fileSize,
+  compareNames,
+  type Link,
+} from "./unixfs/directory.js";
+import { readDirectory } from "./unixfs/car.js";
 
 type Target = { path: string; root: string | null };
 type Bind = {
@@ -46,6 +53,11 @@ export interface WorkbenchClient {
   uploadFile(
     bytes: Uint8Array,
   ): Promise<{ cid: string; protectedUntil: string }>;
+  downloadCar(request: { target: Target }): Promise<{
+    rootCid: string;
+    nodeCid: string;
+    stream: AsyncIterable<unknown>;
+  }>;
   downloadFile(request: { target: Target }): Promise<{
     rootCid: string;
     nodeCid: string;
@@ -106,6 +118,9 @@ export class Overlay {
     string,
     { bytes: Uint8Array; cid?: string }
   >();
+  private readonly bases = new Map<string, Map<string, Link>>();
+  private readonly previews = new Map<string, Link & { kind: Stat["kind"] }>();
+  private readonly directories = new Map<string, Set<string>>();
   constructor(host: WorkbenchClient, squad: string, root: string) {
     this.host = host;
     this.squad = squad;
@@ -278,12 +293,65 @@ export class Overlay {
   stage(state: State) {
     const { squad, tags, bulletins, tasks } = state;
     for (const task of tasks) this.ids.add(task.id);
-    this.dirty.set("squad.json", {
-      bytes: encode({ ...squad, tags, bulletins, tasks: [...this.ids] }),
-    });
+    this.stageFile(
+      "squad.json",
+      encode({ ...squad, tags, bulletins, tasks: [...this.ids] }),
+    );
     for (const task of tasks)
       if (task.updatedAtRev === squad.rev)
-        this.dirty.set(taskPath(task.id), { bytes: encode(task) });
+        this.stageFile(taskPath(task.id), encode(task));
+  }
+  private stageFile(path: string, bytes: Uint8Array) {
+    this.dirty.set(path, { bytes });
+    let parent = "";
+    for (const name of path.split("/")) {
+      const children = this.directories.get(parent) ?? new Set<string>();
+      children.add(name);
+      this.directories.set(parent, children);
+      this.previews.delete(parent);
+      parent = parent ? `${parent}/${name}` : name;
+    }
+  }
+  private async base(path: string) {
+    try {
+      const { rootCid, cid, node } = await this.host.content.inspect({
+        target: this.target(path),
+      });
+      demand(
+        rootCid === this.root && validDigest(cid) && validKind(node.kind),
+        "STORAGE_ERROR",
+      );
+      return { kind: node.kind, cid };
+    } catch (error) {
+      if (hostCode(error) === "content.notFound") return;
+      throw error;
+    }
+  }
+  private async preview(path: string): Promise<Link & { kind: Stat["kind"] }> {
+    const cached = this.previews.get(path);
+    if (cached) return cached;
+    const base = await this.base(path);
+    demand(
+      !base || base.kind === "directory" || base.kind === "bundle",
+      "CORRUPT_STATE",
+    );
+    if (base && !this.bases.has(base.cid)) {
+      this.bases.set(base.cid, await readDirectory(this.host, base.cid));
+    }
+    const entries = new Map(base ? this.bases.get(base.cid) : undefined);
+    for (const name of this.directories.get(path)!) {
+      const child = path ? `${path}/${name}` : name;
+      const file = this.dirty.get(child);
+      entries.set(
+        name,
+        file
+          ? { cid: await this.upload(file), size: fileSize(file.bytes.length) }
+          : await this.preview(child),
+      );
+    }
+    const result = { ...directory(entries), kind: base?.kind ?? "directory" };
+    this.previews.set(path, result);
+    return result;
   }
   private async upload(file: { bytes: Uint8Array; cid?: string }) {
     if (!file.cid) {
@@ -296,20 +364,13 @@ export class Overlay {
   private async stat(path: string): Promise<Stat> {
     const file = this.dirty.get(path);
     if (file) return { kind: "file", cid: await this.upload(file) };
-    for (const key of this.dirty.keys())
-      demand(
-        path !== "" && !key.startsWith(`${path}/`),
-        "STORAGE_ERROR",
-        "Host cannot preview a modified directory CID",
-      );
-    const { rootCid, cid, node } = await this.host.content.inspect({
-      target: this.target(path),
-    });
-    demand(
-      rootCid === this.root && validDigest(cid) && validKind(node.kind),
-      "STORAGE_ERROR",
-    );
-    return { kind: node.kind, cid };
+    if (this.directories.has(path)) {
+      const { kind, cid } = await this.preview(path);
+      return { kind, cid };
+    }
+    const base = await this.base(path);
+    demand(base, "NOT_FOUND");
+    return base;
   }
   async query(q: Query): Promise<Answer> {
     switch (q.type) {
@@ -319,18 +380,19 @@ export class Overlay {
         return { base64: base64(await this.bytes(q.path)) };
       case "list": {
         const prefix = q.path ? `${q.path}/` : "";
-        for (const key of this.dirty.keys())
-          demand(
-            !key.startsWith(prefix) || !key.slice(prefix.length).includes("/"),
-            "STORAGE_ERROR",
-            "Host cannot preview child directory CIDs",
-          );
         const limit = Math.min(q.limit ?? 100, 100);
-        const page = await this.host.content.list({
-          target: this.target(q.path),
-          after: q.after ?? null,
-          limit,
-        });
+        const changed = this.directories.get(q.path);
+        let page;
+        try {
+          page = await this.host.content.list({
+            target: this.target(q.path),
+            after: q.after ?? null,
+            limit,
+          });
+        } catch (error) {
+          if (!changed || hostCode(error) !== "content.notFound") throw error;
+          page = { rootCid: this.root, entries: [], next: null };
+        }
         demand(
           page.rootCid === this.root &&
             page.entries.length <= limit &&
@@ -338,7 +400,7 @@ export class Overlay {
               (nonblank(page.next) && page.next !== q.after)),
           "STORAGE_ERROR",
         );
-        const entries: Entry[] = [];
+        const original = new Map<string, Entry>();
         for (const { name, kind, cid } of page.entries) {
           demand(
             nonblank(name) &&
@@ -348,14 +410,29 @@ export class Overlay {
               validKind(kind),
             "STORAGE_ERROR",
           );
-          const file = this.dirty.get(prefix + name);
-          entries.push({
-            name,
-            kind,
-            cid: file ? await this.upload(file) : cid,
-          });
+          original.set(name, { name, kind, cid });
         }
-        return { entries, next: page.next };
+        if (!changed)
+          return { entries: [...original.values()], next: page.next };
+        const names = new Set(original.keys());
+        for (const name of changed)
+          if (q.after === undefined || compareNames(name, q.after) > 0)
+            names.add(name);
+        const entries: Entry[] = [];
+        for (const name of [...names].sort(compareNames).slice(0, limit)) {
+          entries.push(
+            changed.has(name)
+              ? { name, ...(await this.stat(prefix + name)) }
+              : original.get(name)!,
+          );
+        }
+        return {
+          entries,
+          next:
+            names.size > limit || page.next !== null
+              ? entries.at(-1)!.name
+              : null,
+        };
       }
       default: {
         const state =
