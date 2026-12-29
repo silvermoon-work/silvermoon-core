@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "urn:silvermoon:core:0.1.0",
+  "$id": "urn:silvermoon:core:0.2.0",
   "oneOf": [
     { "$ref": "#/definitions/Query" },
     { "$ref": "#/definitions/Apply" },
@@ -40,6 +40,12 @@
             "pattern": "(^|/)(squad\\.json|task\\.json|\\.bundle[^/]*\\.yaml)(/|$)"
           }
         }
+      ]
+    },
+    "FrozenInputPath": {
+      "allOf": [
+        { "$ref": "#/definitions/AssetPath" },
+        { "not": { "pattern": "^tasks(?:/[^/]+)?$" } }
       ]
     },
     "Actor": {
@@ -565,7 +571,7 @@
             "taskId": { "$ref": "#/definitions/Id" },
             "stageId": { "$ref": "#/definitions/Id" },
             "proposer": { "$ref": "#/definitions/Id" },
-            "contractPath": { "$ref": "#/definitions/AssetPath" },
+            "contractPath": { "$ref": "#/definitions/FrozenInputPath" },
             "contractDigest": { "$ref": "#/definitions/Digest" },
             "position": {
               "oneOf": [
@@ -613,7 +619,7 @@
             "type": { "const": "task.stage.setContract" },
             "taskId": { "$ref": "#/definitions/Id" },
             "stageId": { "$ref": "#/definitions/Id" },
-            "contractPath": { "$ref": "#/definitions/AssetPath" },
+            "contractPath": { "$ref": "#/definitions/FrozenInputPath" },
             "contractDigest": { "$ref": "#/definitions/Digest" }
           },
           "required": [
@@ -653,7 +659,56 @@
             "type": { "const": "task.stage.gate.add" },
             "taskId": { "$ref": "#/definitions/Id" },
             "stageId": { "$ref": "#/definitions/Id" },
-            "gate": { "$ref": "#/definitions/Gate" }
+            "gate": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": { "$ref": "#/definitions/Id" },
+                    "kind": { "enum": ["review"] },
+                    "reviewer": { "$ref": "#/definitions/Id" },
+                    "instructions": { "type": "string", "pattern": "\\S" }
+                  },
+                  "required": ["id", "kind", "reviewer"]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": { "$ref": "#/definitions/Id" },
+                    "kind": { "enum": ["check"] },
+                    "bundlePath": { "$ref": "#/definitions/FrozenInputPath" },
+                    "bundleDigest": { "$ref": "#/definitions/Digest" },
+                    "params": {}
+                  },
+                  "required": [
+                    "id",
+                    "kind",
+                    "bundlePath",
+                    "bundleDigest",
+                    "params"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": { "$ref": "#/definitions/Id" },
+                    "kind": { "enum": ["ledger"] },
+                    "op": { "enum": ["task-terminal"] },
+                    "taskId": { "$ref": "#/definitions/Id" },
+                    "acceptedStatuses": {
+                      "type": "array",
+                      "items": { "enum": ["completed", "closed"] },
+                      "minItems": 1,
+                      "uniqueItems": true
+                    }
+                  },
+                  "required": ["id", "kind", "op", "taskId", "acceptedStatuses"]
+                }
+              ]
+            }
           },
           "required": ["type", "taskId", "stageId", "gate"]
         },
@@ -1095,7 +1150,12 @@
         }
       ]
     },
-    "ApplyResult": { "type": "null" },
+    "ApplyResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "candidateCid": { "$ref": "#/definitions/Digest" } },
+      "required": ["candidateCid"]
+    },
     "QueryResult": {
       "anyOf": [
         { "$ref": "#/definitions/statResult" },
@@ -1116,9 +1176,24 @@
         { "$ref": "#/definitions/task.stage.submission.listResult" }
       ]
     },
-    "BatchResult": {
+    "ReadBatchResult": {
       "type": "array",
       "items": { "$ref": "#/definitions/QueryResult" }
+    },
+    "WriteBatchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "answers": { "$ref": "#/definitions/ReadBatchResult" },
+        "candidateCid": { "$ref": "#/definitions/Digest" }
+      },
+      "required": ["answers", "candidateCid"]
+    },
+    "BatchResult": {
+      "oneOf": [
+        { "$ref": "#/definitions/ReadBatchResult" },
+        { "$ref": "#/definitions/WriteBatchResult" }
+      ]
     },
     "statResult": {
       "type": "object",

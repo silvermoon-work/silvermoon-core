@@ -4,20 +4,25 @@ import {
   rejection,
   type Actor,
   type Apply,
+  type ApplyResult,
   type Batch,
+  type BatchResult,
+  type ReadBatch,
+  type WriteBatch,
+  type WriteBatchResult,
   type Query,
   type Answer,
   type Operation,
 } from "./abi.js";
 import { step } from "./apply/transition.js";
 import { input, validated } from "./codec/schema.js";
-import { Overlay, storage, type WorkbenchClient } from "./host.js";
+import { Overlay, storage, type RootClient } from "./host.js";
 import { validId, nonblank } from "./model/rules.js";
 import type { Action, DeepReadonly, Envelope, State } from "./model/types.js";
 
 export { abiVersion, CoreError } from "./abi.js";
 export type * from "./abi.js";
-export type { WorkbenchClient } from "./host.js";
+export type { RootClient } from "./host.js";
 export type {
   Priority,
   Resolution,
@@ -28,8 +33,7 @@ export type {
   Json,
 } from "./model/types.js";
 export type CoreOptions = {
-  host: WorkbenchClient;
-  squad: string;
+  root: RootClient;
   authorize?: (actor: Readonly<Actor>) => boolean | Promise<boolean>;
 };
 function checkActor(
@@ -66,35 +70,50 @@ function at(error: unknown, index?: number) {
     ? failure
     : new CoreError(failure.code, failure.message, index);
 }
+function checkOptions(options: unknown) {
+  demand(
+    typeof options === "object" &&
+      options !== null &&
+      !("host" in options) &&
+      !("squad" in options) &&
+      "root" in options &&
+      typeof options.root === "object" &&
+      options.root !== null,
+  );
+}
 export class SilvermoonCore {
   readonly #options: CoreOptions;
-  constructor({ host, squad, authorize }: CoreOptions) {
-    demand(
-      typeof squad === "string" &&
-        squad.startsWith("/") &&
-        validated(squad.slice(1), input.path).ok,
-    );
-    this.#options = { host, squad, ...(authorize ? { authorize } : {}) };
+  constructor(options: CoreOptions) {
+    checkOptions(options);
+    const { root, authorize } = options;
+    this.#options = { root, ...(authorize ? { authorize } : {}) };
   }
   async query<Q extends Query>(query: Q): Promise<Answer<Q>> {
-    const answers = await this.#run(
+    const { answers } = await this.#run(
       { operations: [{ kind: "query", query }] },
       false,
     );
     return answers[0] as Answer<Q>;
   }
-  async apply(request: Apply): Promise<null> {
+  async apply(request: Apply): Promise<ApplyResult> {
     const result = validated<Apply>(request, input.apply);
     demand(result.ok);
     const { actor, expectedGeneration, action } = result.value;
-    await this.#run(
+    const { candidateCid } = await this.#run(
       { actor, expectedGeneration, operations: [{ kind: "apply", action }] },
       false,
     );
-    return null;
+    demand(candidateCid !== null, "COMMIT_UNKNOWN");
+    return { candidateCid };
   }
-  async batch(request: Batch): Promise<Answer[]> {
-    return this.#run(request, true);
+  batch(request: WriteBatch): Promise<WriteBatchResult>;
+  batch(request: ReadBatch): Promise<Answer[]>;
+  batch(request: Batch): Promise<BatchResult>;
+  async batch(request: Batch): Promise<BatchResult> {
+    const result = await this.#run(request, true);
+    return result.candidateCid === null
+      ? result.answers
+      : { answers: result.answers, candidateCid: result.candidateCid };
   }
   async #run(request: Batch, indexed: boolean) {
     const outer = validated<Batch>(request, input.batch);
@@ -110,7 +129,7 @@ export class SilvermoonCore {
       }
     });
     const writes = operations.some((op) => op.kind === "apply");
-    const { host, squad, authorize } = this.#options;
+    const { root, authorize } = this.#options;
     const identity = outer.value;
     demand(
       "actor" in identity === writes &&
@@ -131,9 +150,9 @@ export class SilvermoonCore {
     }
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
-        const { headCid } = await host.content.snapshot();
+        const { headCid } = await root.content.snapshot();
         demand(headCid, "STORAGE_ERROR");
-        const overlay = new Overlay(host, squad, headCid);
+        const overlay = new Overlay(root, headCid);
         if ("actor" in identity)
           demand(
             (await overlay.manifest()).squad.generation ===
@@ -175,7 +194,9 @@ export class SilvermoonCore {
             throw at(error, indexed ? index : undefined);
           }
         }
-        if (await overlay.publish()) return answers;
+        if (!writes) return { answers, candidateCid: null };
+        const candidateCid = await overlay.commit();
+        if (candidateCid !== null) return { answers, candidateCid };
       }
       throw new CoreError("CONFLICT");
     } catch (error) {

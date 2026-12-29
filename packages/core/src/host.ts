@@ -22,14 +22,14 @@ import {
 } from "./unixfs/directory.js";
 import { readDirectory } from "./unixfs/car.js";
 
-type Target = { path: string; root: string | null };
+type Target = { path: string; root: string };
 type Bind = {
   kind: "bind";
   path: string;
   cid: string;
   expect: { kind: "any" };
 };
-export interface WorkbenchClient {
+export interface RootClient {
   readonly content: {
     snapshot(): Promise<{ headCid: string; cursor: string }>;
     inspect(request: {
@@ -71,15 +71,27 @@ function hostCode(error: unknown) {
 }
 export function storage(error: unknown): CoreError {
   if (error instanceof CoreError) return error;
-  return new CoreError(
-    hostCode(error) === "content.notFound" ? "NOT_FOUND" : "STORAGE_ERROR",
-  );
+  const code = hostCode(error);
+  switch (code) {
+    case "content.notFound":
+      return new CoreError("NOT_FOUND");
+    case "temporaryRoot.forbidden":
+      return new CoreError("FORBIDDEN");
+    case "temporaryRoot.gone":
+    case "temporaryRoot.limit":
+    case "temporaryRoot.protectionUnavailable":
+      return new CoreError("STORAGE_ERROR", code);
+    default:
+      return new CoreError("STORAGE_ERROR");
+  }
 }
 type Manifest = Squad & {
   tasks?: string[];
   bulletins?: State["bulletins"];
 };
 const taskPath = (id: string) => `tasks/${id}/task.json`;
+const ledgerAncestor = (path: string) => /^tasks(?:\/[^/]+)?$/.test(path);
+const mutableInput = "Frozen input cannot reference a ledger ancestor";
 const encode = (object: unknown) =>
   new TextEncoder().encode(writeJson(object as Json));
 function base64(bytes: Uint8Array) {
@@ -88,8 +100,10 @@ function base64(bytes: Uint8Array) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(binary);
 }
-function validDigest(s: string) {
-  return /^(b[a-z2-7]+|Qm[1-9A-HJ-NP-Za-km-z]{44})$/.test(s);
+function validDigest(s: unknown): s is string {
+  return (
+    typeof s === "string" && /^(b[a-z2-7]+|Qm[1-9A-HJ-NP-Za-km-z]{44})$/.test(s)
+  );
 }
 function validKind(kind: string) {
   return ["file", "block", "directory", "bundle"].includes(kind);
@@ -145,8 +159,7 @@ function mayComplete(a: Action): boolean {
 }
 
 export class Overlay {
-  readonly host: WorkbenchClient;
-  readonly squad: string;
+  readonly host: RootClient;
   readonly root: string;
   private original?: { state: State; rev: number; ids: ReadonlySet<string> };
   // An action can remove a stage before another task from the same root is read.
@@ -159,15 +172,14 @@ export class Overlay {
   private readonly bases = new Map<string, Map<string, Link>>();
   private readonly previews = new Map<string, Link & { kind: Stat["kind"] }>();
   private readonly directories = new Map<string, Set<string>>();
-  constructor(host: WorkbenchClient, squad: string, root: string) {
+  constructor(host: RootClient, root: string) {
     this.host = host;
-    this.squad = squad;
     this.root = root;
   }
   private target(path: string) {
     return {
       root: this.root,
-      path: path ? `${this.squad}/${path}` : this.squad,
+      path: `/${path}`,
     };
   }
   private async bytes(path: string) {
@@ -295,17 +307,10 @@ export class Overlay {
     };
   }
   private async frozen(path: string, digest: string) {
-    try {
-      demand(
-        (await this.stat(path)).cid === digest,
-        "CORRUPT_STATE",
-        "Frozen content changed",
-      );
-    } catch (error) {
-      if (error instanceof CoreError && error.code === "NOT_FOUND")
-        throw new CoreError("CORRUPT_STATE", "Missing frozen content");
-      throw error;
-    }
+    demand(!ledgerAncestor(path), "CORRUPT_STATE", mutableInput);
+    const stat = await this.base(path);
+    demand(stat, "CORRUPT_STATE", "Missing frozen content");
+    demand(stat.cid === digest, "CORRUPT_STATE", "Frozen content changed");
   }
   async verify(a: Action, state: State) {
     if ("submissionId" in a || "artifactPath" in a) {
@@ -345,7 +350,9 @@ export class Overlay {
             : null;
     if (!ref) return;
     const [path, digest] = ref;
-    const stat = await this.stat(path);
+    demand(!ledgerAncestor(path), "INVALID_ARGUMENT", mutableInput);
+    const stat = await this.base(path);
+    demand(stat, "NOT_FOUND");
     demand(
       stat.cid === digest,
       "INVALID_ARGUMENT",
@@ -509,7 +516,7 @@ export class Overlay {
       }
     }
   }
-  async publish() {
+  async commit() {
     const changes: Bind[] = [];
     for (const [path, file] of this.dirty)
       changes.push({
@@ -518,7 +525,6 @@ export class Overlay {
         cid: await this.upload(file),
         expect: { kind: "any" },
       });
-    if (!changes.length) return true;
     try {
       const receipt = await this.host.content.commit({
         expectedHead: this.root,
@@ -528,16 +534,23 @@ export class Overlay {
         receipt.previousHead === this.root && validDigest(receipt.headCid),
         "COMMIT_UNKNOWN",
       );
-      return true;
+      return receipt.headCid;
     } catch (error) {
       switch (hostCode(error)) {
         case "content.headConflict":
         case "content.pathConflict":
-          return false;
+          return null;
         case "content.incomplete":
         case "content.invalidGraph":
         case "content.digestMismatch":
+        case "content.wrongKind":
+        case "protocol.invalidRequest":
           throw new CoreError("STORAGE_ERROR");
+        case "temporaryRoot.forbidden":
+        case "temporaryRoot.gone":
+        case "temporaryRoot.limit":
+        case "temporaryRoot.protectionUnavailable":
+          throw storage(error);
         default:
           throw new CoreError("COMMIT_UNKNOWN");
       }

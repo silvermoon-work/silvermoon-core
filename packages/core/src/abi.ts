@@ -1,6 +1,6 @@
 import type * as M from "./model/types.js";
 
-export const abiVersion = "0.1.0";
+export const abiVersion = "0.2.0";
 export type Actor = Exclude<M.Actor, { kind: "user" }>;
 export type Action = M.DeepReadonly<
   | Exclude<M.Action, { via: "role" | "user-direct" }>
@@ -67,9 +67,12 @@ type Identity = { actor: Actor; expectedGeneration: string };
 export type Apply = Identity & { action: Action };
 type Read = { kind: "query"; query: Query };
 export type Operation = Read | { kind: "apply"; action: Action };
-export type Batch =
-  | { operations: readonly Read[] }
-  | (Identity & { operations: readonly Operation[] });
+export type ReadBatch = { operations: readonly Read[] };
+export type WriteBatch = Identity & { operations: readonly Operation[] };
+export type Batch = ReadBatch | WriteBatch;
+export type ApplyResult = { candidateCid: string };
+export type WriteBatchResult = ApplyResult & { answers: Answer[] };
+export type BatchResult = Answer[] | WriteBatchResult;
 export type Code =
   | "INVALID_ARGUMENT"
   | "FORBIDDEN"

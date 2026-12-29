@@ -52,12 +52,77 @@ test("发布的协议和测试向量使用同一组方法、客体与结果定�
     if (method === "query") assert.ok(valid(`${params.type}Result`, result));
     if (method === "batch") {
       const reads = params.operations.filter((op) => op.kind === "query");
-      assert.equal(reads.length, result.length);
+      const writes = params.operations.some((op) => op.kind === "apply");
+      assert.ok(valid(writes ? "WriteBatchResult" : "ReadBatchResult", result));
+      const answers = writes ? result.answers : result;
+      assert.equal(reads.length, answers.length);
       reads.forEach(({ query }, i) =>
-        assert.ok(valid(`${query.type}Result`, result[i])),
+        assert.ok(valid(`${query.type}Result`, answers[i])),
       );
     }
   }
+});
+
+test("write receipts require a candidate and reject the previous ABI shapes", () => {
+  const candidateCid = "baa";
+  assert.ok(valid("ApplyResult", { candidateCid }));
+  assert.ok(valid("ReadBatchResult", []));
+  assert.ok(valid("WriteBatchResult", { answers: [], candidateCid }));
+  assert.ok(!valid("ApplyResult", null));
+  assert.ok(!valid("ApplyResult", { candidateCid, answers: [] }));
+  assert.ok(!valid("WriteBatchResult", []));
+  assert.ok(!valid("WriteBatchResult", { answers: [] }));
+  assert.ok(!valid("WriteBatchResult", { answers: [], candidateCid: "x" }));
+  assert.ok(
+    !valid("WriteBatchResult", { answers: [], candidateCid, published: true }),
+  );
+});
+
+test("contracts and check bundles cannot reference ledger ancestors", () => {
+  const digest = "baa";
+  for (const path of ["tasks", "tasks/42", "tasks/43/stages/dev/contract"]) {
+    const allowed = path === "tasks/43/stages/dev/contract";
+    const target = { taskId: "42", stageId: "dev" };
+    const contract = { ...target, contractPath: path, contractDigest: digest };
+    assert.equal(
+      valid("Action", {
+        type: "task.stage.insert",
+        ...contract,
+        proposer: "dev",
+      }),
+      allowed,
+    );
+    assert.equal(
+      valid("Action", { type: "task.stage.setContract", ...contract }),
+      allowed,
+    );
+    assert.equal(
+      valid("Action", {
+        type: "task.stage.gate.add",
+        ...target,
+        gate: {
+          id: "check",
+          kind: "check",
+          bundlePath: path,
+          bundleDigest: digest,
+          params: {},
+        },
+      }),
+      allowed,
+    );
+    assert.ok(valid("Query", { type: "stat", path }));
+  }
+  assert.ok(
+    valid("Action", {
+      type: "task.stage.submission.propose",
+      taskId: "42",
+      stageId: "dev",
+      artifactPath: "tasks/42/stages/dev/sub-5",
+      artifactDigest: digest,
+      expectedTaskRev: 4,
+      summary: "evidence",
+    }),
+  );
 });
 
 test("写请求必须共享主体和世代，纯读批次不接受写信封", () => {

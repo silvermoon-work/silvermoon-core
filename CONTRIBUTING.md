@@ -32,6 +32,23 @@ pnpm --filter @silvermoon-ai/core-protocol check-consumer
 两个包各自运行严格的 publint。`check-consumer` 打包并离线安装实际 tarball，
 检查交付文件、许可证、映射、类型和运行时导出。`prepack` 会重建对应包。
 
+## 隔离 IPAB Host 联调
+
+在独立检出使用 IPAB `5a26c08292f75a08e2051fe952b43f6b83b1eda5`
+的锁文件与工具链，
+运行 `pnpm --filter "@ipab/host..." -r build`；在本仓库运行 `pnpm -r build`。
+将 `packages/core/test/fixtures/ipab-root.mjs` 复制到该 IPAB 检出的
+`apps/cli/test/`，在该应用的 `node_modules/@silvermoon-ai/core` 链接本仓库的
+`packages/core`（Windows 可用目录 junction）。在 IPAB 的 `apps/cli` 运行：
+
+```sh
+pnpm exec tsc --ignoreConfig --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --skipLibCheck --noEmit --allowJs --checkJs --types node --module nodenext --target es2022 test/ipab-root.mjs
+node --test test/ipab-root.mjs
+```
+
+夹具自建专用 IPC、`stateDir` 和数据根，结束时释放租约并清理本轮 Host，
+不连接默认 Host。测试中的正式 CAS 由外层夹具执行，不属于 Core。
+
 ## 发布前置条件
 
 两个包各自用 `deliverable.yaml` 声明，根工作区保持私有。

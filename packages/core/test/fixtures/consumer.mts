@@ -2,14 +2,14 @@ import { SilvermoonCore, abiVersion, CoreError } from "@silvermoon-ai/core";
 import type {
   Action,
   Answer,
-  Batch,
+  WriteBatch,
   Query,
-  WorkbenchClient,
+  RootClient,
   Task,
   Apply,
 } from "@silvermoon-ai/core";
 
-if (String(abiVersion) !== "0.1.0") throw new Error("Unexpected ABI");
+if (String(abiVersion) !== "0.2.0") throw new Error("Unexpected ABI");
 const generation = "00000000-0000-4000-8000-000000000001";
 const envelope = {
   actor: { kind: "assistant" },
@@ -20,7 +20,7 @@ const write: Apply = { ...envelope, action };
 const q = { type: "task.get", taskId: "example" } satisfies Query;
 const contractDigest =
   "bafybeiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const batch: Batch = {
+const batch: WriteBatch = {
   ...envelope,
   operations: [
     {
@@ -39,10 +39,9 @@ const batch: Batch = {
   ],
 };
 async function smoke(): Promise<Answer<typeof q>> {
-  const squad = "/demo";
   const paths = new Map([
-    [squad + "/squad.json", "ba"],
-    [squad + "/assets/contract", contractDigest],
+    ["/squad.json", "ba"],
+    ["/assets/contract", contractDigest],
   ]);
   const files = new Map<string, Uint8Array>([
     [
@@ -52,7 +51,7 @@ async function smoke(): Promise<Answer<typeof q>> {
       ),
     ],
   ]);
-  const host: WorkbenchClient = {
+  const host: RootClient = {
     content: {
       snapshot: () => Promise.resolve({ headCid: "bhead", cursor: "1" }),
       inspect({ target }) {
@@ -63,7 +62,7 @@ async function smoke(): Promise<Answer<typeof q>> {
           });
         return Promise.resolve({
           cid,
-          rootCid: target.root!,
+          rootCid: target.root,
           node: { kind: files.has(cid) ? "file" : "directory" },
         });
       },
@@ -91,7 +90,7 @@ async function smoke(): Promise<Answer<typeof q>> {
       const nodeCid = paths.get(target.path)!;
       const bytes = files.get(nodeCid)!;
       return Promise.resolve({
-        rootCid: target.root!,
+        rootCid: target.root,
         nodeCid,
         status: 200,
         contentLength: bytes.length,
@@ -103,10 +102,14 @@ async function smoke(): Promise<Answer<typeof q>> {
       });
     },
   };
-  const core = new SilvermoonCore({ squad, host });
-  const applied: unknown = await core.apply(write);
-  if (applied !== null) throw new Error("Wrong write result");
-  const [answer] = await core.batch(batch);
+  const core = new SilvermoonCore({ root: host });
+  const applied = await core.apply(write);
+  if (applied.candidateCid !== "bnext") throw new Error("Wrong write result");
+  const {
+    answers: [answer],
+    candidateCid,
+  } = await core.batch(batch);
+  if (candidateCid !== "bnext") throw new Error("Wrong batch receipt");
   const task = await core.query(q);
   if (
     task.title !== "Example" ||
@@ -158,7 +161,7 @@ async function smoke(): Promise<Answer<typeof q>> {
     ...envelope,
     action: { type: "task.stage.remove", taskId: task.id, stageId: "original" },
   });
-  const reader = new SilvermoonCore({ squad, host });
+  const reader = new SilvermoonCore({ root: host });
   const edited = await reader.query(q);
   if (
     edited.status !== "active" ||

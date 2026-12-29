@@ -11,10 +11,9 @@ import type {
   Query,
   Squad,
   Task,
-  WorkbenchClient,
+  RootClient,
 } from "@silvermoon-ai/core";
 
-const squad = "/squads/example";
 const schema = JSON.parse(
   readFileSync(
     new URL("../../core-protocol/schema.json", import.meta.url),
@@ -55,7 +54,7 @@ const failure = (code: string) =>
     code,
     httpStatus: code === "content.notFound" ? 404 : 409,
   });
-type Target = { root: string | null; path: string };
+type Target = { root: string; path: string };
 function fixture(meta: Squad = initial) {
   const files = new Map<string, Uint8Array>();
   const heads = new Map<string, Map<string, string>>();
@@ -70,12 +69,12 @@ function fixture(meta: Squad = initial) {
         ? data
         : Buffer.from(typeof data === "string" ? data : JSON.stringify(data)),
     );
-    heads.get(head)!.set(`${squad}/${path}`, cid);
+    heads.get(head)!.set(`/${path}`, cid);
   }
   seed("squad.json", meta);
   seed("assets/raw", "ab");
-  tree.set(`${squad}/assets/contract`, digest);
-  tree.set(squad, "broot");
+  tree.set(`/assets/contract`, digest);
+  tree.set("/", "broot");
   const calls = {
     commits: 0,
     bindings: [] as { root: string; paths: string[] }[],
@@ -99,7 +98,7 @@ function fixture(meta: Squad = initial) {
       node: { kind: files.has(cid) ? "file" : "directory" } as const,
     };
   }
-  const host: WorkbenchClient = {
+  const host: RootClient = {
     content: {
       snapshot() {
         calls.snapshots++;
@@ -115,7 +114,7 @@ function fixture(meta: Squad = initial) {
         const all = ["assets", "squad.json"]
           .map((name) => ({
             name,
-            ...resolve({ ...target, path: `${squad}/${name}` }),
+            ...resolve({ ...target, path: `/${name}` }),
           }))
           .map(({ name, cid, node }) => ({ name, cid, kind: node.kind }));
         const start =
@@ -134,7 +133,7 @@ function fixture(meta: Squad = initial) {
           const prior = head;
           head = "bchanged";
           heads.set(head, new Map(heads.get(prior)));
-          const manifestCid = heads.get(prior)!.get(`${squad}/squad.json`)!;
+          const manifestCid = heads.get(prior)!.get(`/squad.json`)!;
           const manifest = JSON.parse(
             Buffer.from(files.get(manifestCid)!).toString(),
           ) as Squad;
@@ -149,7 +148,7 @@ function fixture(meta: Squad = initial) {
         if (expectedHead !== head) throw failure("content.headConflict");
         const next = new Map(heads.get(head));
         for (const c of changes) {
-          assert(c.path.startsWith(squad + "/"));
+          assert(c.path.startsWith("/"));
           assert(files.has(c.cid));
           next.set(c.path, c.cid);
         }
@@ -187,10 +186,10 @@ function fixture(meta: Squad = initial) {
       });
     },
   };
-  tree.set(`${squad}/assets`, "bassets");
-  const core = new api.SilvermoonCore({ host, squad });
+  tree.set(`/assets`, "bassets");
+  const core = new api.SilvermoonCore({ root: host });
   const link = (path: string, cid: string) =>
-    heads.get(head)!.set(`${squad}/${path}`, cid);
+    heads.get(head)!.set(`/${path}`, cid);
   function contents() {
     return [...heads.get(head)!]
       .sort(([a], [b]) => a.localeCompare(b))
@@ -204,12 +203,244 @@ function fixture(meta: Squad = initial) {
   function directory(path: string) {
     link(path, digest);
   }
-  const unlink = (path: string) => heads.get(head)!.delete(`${squad}/${path}`);
+  const unlink = (path: string) => heads.get(head)!.delete(`/${path}`);
   return { core, calls, tree, seed, host, contents, directory, link, unlink };
 }
 
-const taskFile = (id: string) => `${squad}/tasks/${id}/task.json`;
+const taskFile = (id: string) => `/tasks/${id}/task.json`;
 const title = { type: "task.setTitle", taskId: "a", title: "new" } as const;
+
+await test("uses the injected root and returns its commit receipt, not a later HEAD", async () => {
+  const { host: fixtureRoot, calls } = fixture();
+  let head = "ba";
+  const root = {
+    ...fixtureRoot,
+    content: {
+      ...fixtureRoot.content,
+      snapshot: () => Promise.resolve({ headCid: head, cursor: "1" }),
+      commit: (request: Parameters<RootClient["content"]["commit"]>[0]) => {
+        assert.equal(request.expectedHead, "ba");
+        assert.deepEqual(
+          request.changes.map(({ path }) => path),
+          ["/squad.json", "/tasks/a/task.json"],
+        );
+        head = "blater";
+        return Promise.resolve({
+          previousHead: "ba",
+          headCid: digest,
+          cursor: "2",
+        });
+      },
+    },
+  };
+  const core = new api.SilvermoonCore({ root });
+  const readonly = new api.SilvermoonCore({
+    root: {
+      ...root,
+      uploadFile() {
+        assert.fail("read-only batch uploaded data");
+      },
+      content: {
+        ...root.content,
+        commit() {
+          assert.fail("read-only batch submitted");
+        },
+      },
+    },
+  });
+  assert.deepEqual(await readonly.batch({ operations: [read(get)] }), [
+    initial,
+  ]);
+  assert.deepEqual(await core.apply({ ...auth, action: create }), {
+    candidateCid: digest,
+  });
+  assert.deepEqual(
+    calls.downloads,
+    Array.from({ length: 2 }, () => ({
+      root: "ba",
+      path: "/squad.json",
+    })),
+  );
+});
+
+await test("rejects freezing a ledger ancestor even when absent from the pinned tree", async () => {
+  const { core, calls } = fixture();
+  await assert.rejects(
+    core.batch({
+      ...auth,
+      operations: [write(create), write({ ...insert, contractPath: "tasks" })],
+    }),
+    { code: "INVALID_ARGUMENT", index: 1 },
+  );
+  assert.equal(calls.commits, 0);
+  assert.equal(calls.uploads, 0);
+});
+
+await test("rejects freezing existing ledger ancestors before committing any batch writes", async () => {
+  const createB = { ...create, taskId: "b" };
+  for (const [path, resource, first, last] of [
+    ["tasks", { ...insert, contractPath: "tasks" }, [write(create)], []],
+    [
+      "tasks/b",
+      {
+        type: "task.stage.setContract",
+        ...stage,
+        contractPath: "tasks/b",
+        contractDigest: digest,
+      },
+      [],
+      [write(createB)],
+    ],
+    [
+      "tasks/b",
+      {
+        type: "task.stage.gate.add",
+        ...stage,
+        gate: {
+          kind: "check",
+          id: "check",
+          bundlePath: "tasks/b",
+          bundleDigest: digest,
+          params: {},
+        },
+      },
+      [],
+      [write(createB)],
+    ],
+  ] as const) {
+    const f = first.length ? fixture() : await tasks(["a"]);
+    f.directory(path);
+    const before = f.contents();
+    const head = await f.host.content.snapshot();
+    const measured = measure(f);
+    await assert.rejects(
+      f.core.batch({
+        ...auth,
+        operations: [
+          read(get),
+          ...first,
+          write(resource),
+          ...last,
+          read({ type: "task.stage.get", ...stage }),
+        ],
+      }),
+      { code: "INVALID_ARGUMENT", index: 1 + first.length },
+    );
+    assert.equal(measured().commits, 0);
+    assert.equal(measured().uploads, 0);
+    assert.deepEqual(await f.host.content.snapshot(), head);
+    assert.deepEqual(f.contents(), before);
+  }
+});
+
+await test("freezes an independent subtree under a task directory while updating the ledger", async () => {
+  const f = await tasks(["a"]);
+  const path = "tasks/a/stages/s/inputs";
+  f.directory(path);
+  const head = await f.host.content.snapshot();
+  const measured = measure(f);
+  const { candidateCid, answers } = await f.core.batch({
+    ...auth,
+    operations: [
+      write({
+        type: "task.stage.setContract",
+        ...stage,
+        contractPath: path,
+        contractDigest: digest,
+      }),
+      write({
+        type: "task.stage.gate.add",
+        ...stage,
+        gate: {
+          kind: "check",
+          id: "check",
+          bundlePath: path,
+          bundleDigest: digest,
+          params: {},
+        },
+      }),
+      read({ type: "stat", path }),
+    ],
+  });
+  assert.notEqual(candidateCid, head.headCid);
+  assert.deepEqual(answers, [{ kind: "directory", cid: digest }]);
+  assert.deepEqual(
+    measured().inspections,
+    Array.from({ length: 3 }, () => ({
+      path: `/${path}`,
+      root: head.headCid,
+    })),
+  );
+  assert.equal(measured().commits, 1);
+});
+
+await test("rejects a matching but unsafe historical contract when proposing", async () => {
+  const f = await tasks(["a"], [{ type: "task.activate", taskId: "a" }]);
+  const { base64 } = await f.core.query({
+    type: "read",
+    path: "tasks/a/task.json",
+  });
+  const record = JSON.parse(
+    Buffer.from(base64, "base64").toString("utf8"),
+  ) as Task;
+  f.seed("tasks/a/task.json", {
+    ...record,
+    stages: record.stages.map((s) => ({ ...s, contractPath: "tasks/a" })),
+  });
+  f.directory("tasks/a");
+  const { action } = await prepareSubmission(f, "a");
+  const measured = measure(f);
+  await assert.rejects(f.core.apply({ ...worker, action }), {
+    code: "CORRUPT_STATE",
+    message: "Frozen input cannot reference a ledger ancestor",
+  });
+  assert.equal(measured().commits, 0);
+});
+
+await test("reports explicit temporary root rejections and never retries invalid receipts", async () => {
+  for (const [hostCode, error] of [
+    ["temporaryRoot.forbidden", { code: "FORBIDDEN" }],
+    [
+      "temporaryRoot.gone",
+      { code: "STORAGE_ERROR", message: "temporaryRoot.gone" },
+    ],
+    [
+      "temporaryRoot.limit",
+      { code: "STORAGE_ERROR", message: "temporaryRoot.limit" },
+    ],
+    [
+      "temporaryRoot.protectionUnavailable",
+      { code: "STORAGE_ERROR", message: "temporaryRoot.protectionUnavailable" },
+    ],
+  ] as const) {
+    const { core, host, calls } = fixture();
+    host.content.commit = () => {
+      throw failure(hostCode);
+    };
+    await assert.rejects(core.apply({ ...auth, action: create }), error);
+    assert.equal(calls.snapshots, 1);
+    host.content.snapshot = () => {
+      throw failure(hostCode);
+    };
+    await assert.rejects(core.query(get), error);
+  }
+  for (const [headCid, previousHead] of [
+    ["bad cid", "ba"],
+    ["bac", "bb"],
+  ] as const) {
+    const { core, host, calls } = fixture();
+    host.content.commit = () =>
+      Promise.resolve({ headCid, previousHead, cursor: "2" });
+    await assert.rejects(
+      core.batch({ ...auth, operations: [write(create), read(get)] }),
+      {
+        code: "COMMIT_UNKNOWN",
+      },
+    );
+    assert.equal(calls.snapshots, 1);
+  }
+});
+
 const priority = {
   type: "task.setPriority",
   taskId: "a",
@@ -311,7 +542,7 @@ type Measurement = ReturnType<ReturnType<typeof measure>>;
 function metadataReads(io: Measurement, ids: string[]) {
   assert.deepEqual(
     io.downloads.map((t) => t.path).sort(),
-    [`${squad}/squad.json`, ...ids.map(taskFile)].sort(),
+    [`/squad.json`, ...ids.map(taskFile)].sort(),
   );
 }
 
@@ -350,7 +581,7 @@ for (const size of [4, 24]) {
       assert.deepEqual([...io.inspections, ...io.cars, ...io.lists], []);
       assert.deepEqual(
         io.bindings.flatMap((b) => b.paths),
-        [`${squad}/squad.json`, taskFile("a")],
+        [`/squad.json`, taskFile("a")],
       );
     });
   }
@@ -440,7 +671,15 @@ await test("local IO: new Ledger edges traverse the historical closure, includin
     );
     if (!sample) continue;
     metadataReads(sample.io, [...ids]);
-    assert.deepEqual(sample.result, code ? { code, index: 1 } : []);
+    assert.deepEqual(
+      sample.result,
+      code
+        ? { code, index: 1 }
+        : {
+            answers: [],
+            candidateCid: (await f.host.content.snapshot()).headCid,
+          },
+    );
     assert.equal(sample.io.commits, code ? 0 : 1);
   }
   await f.core.apply({ ...auth, action: { ...close, taskId: "b" } });
@@ -449,7 +688,9 @@ await test("local IO: new Ledger edges traverse the historical closure, includin
   );
   if (!sample) return;
   metadataReads(sample.io, ["b", "c"]);
-  assert.equal(sample.result, null);
+  assert.deepEqual(sample.result, {
+    candidateCid: (await f.host.content.snapshot()).headCid,
+  });
 });
 
 for (const mode of ["complete", "close"] as const) {
@@ -498,7 +739,7 @@ for (const mode of ["complete", "close"] as const) {
             .sort(),
           [
             ...closure.flatMap((id) => [taskFile(id), taskFile(id)]),
-            ...Array<string>(3).fill(`${squad}/squad.json`),
+            ...Array<string>(3).fill(`/squad.json`),
           ].sort(),
         );
       }
@@ -519,7 +760,9 @@ for (const mode of ["complete", "close"] as const) {
     );
     if (partial) {
       metadataReads(partial.io, ["z"]);
-      assert.equal(partial.result, null);
+      assert.deepEqual(partial.result, {
+        candidateCid: (await f.host.content.snapshot()).headCid,
+      });
     }
     const sample = await compareCase(mode, f, () =>
       f.core.batch({
@@ -541,10 +784,7 @@ for (const mode of ["complete", "close"] as const) {
     assert.equal(sample.io.commits, 1);
     assert.deepEqual(
       sample.io.bindings.flatMap((b) => b.paths).sort(),
-      [
-        `${squad}/squad.json`,
-        ...["a", "b", "d", "x", "z"].map(taskFile),
-      ].sort(),
+      [`/squad.json`, ...["a", "b", "d", "x", "z"].map(taskFile)].sort(),
     );
     const all = await f.core.query({ type: "task.list" });
     const [a, b, d, m, x, z] = all;
@@ -561,7 +801,10 @@ for (const mode of ["complete", "close"] as const) {
     assert.equal(m?.status, "active");
     assert.equal(x?.status, "backlog");
     assert.equal(z?.status, mode === "complete" ? "completed" : "closed");
-    assert.deepEqual(sample.result, [all]);
+    assert.deepEqual(sample.result, {
+      answers: [all],
+      candidateCid: (await f.host.content.snapshot()).headCid,
+    });
   });
 }
 await test("local IO: mixed writes and reads replay from the new root on conflict", async () => {
@@ -587,16 +830,18 @@ await test("local IO: mixed writes and reads replay from the new root on conflic
   assert.equal(io.commits, 2);
   assert.equal(io.bindings.length, 1);
   assert.deepEqual(io.downloads, [
-    { root: "baa", path: `${squad}/squad.json` },
+    { root: "baa", path: `/squad.json` },
     { root: "baa", path: taskFile("a") },
-    { root: "bchanged", path: `${squad}/squad.json` },
+    { root: "bchanged", path: `/squad.json` },
     { root: "bchanged", path: taskFile("a") },
   ]);
   const x = await f.core.query({ type: "task.get", taskId: "x" });
-  assert(Array.isArray(result));
-  assert.deepEqual(result[0], { ...initial, rev: 10 });
-  assert.deepEqual(result[1], { ...x, priority: "normal", updatedAtRev: 12 });
-  assert.deepEqual(result[4], x);
+  assert(result && typeof result === "object" && "answers" in result);
+  const { answers } = result;
+  assert(Array.isArray(answers));
+  assert.deepEqual(answers[0], { ...initial, rev: 10 });
+  assert.deepEqual(answers[1], { ...x, priority: "normal", updatedAtRev: 12 });
+  assert.deepEqual(answers[4], x);
   assert.equal(x.priority, "high");
 });
 
@@ -628,7 +873,7 @@ await test("local IO: nonfinal consensus, trial rejection and structural complet
       assert.equal(proposal.io.bindings.length, 1);
       assert.deepEqual(
         proposal.io.inspections.map(({ path }) => path),
-        [`${squad}/assets/a`, `${squad}/${action.artifactPath}`],
+        [`/assets/a`, `/${action.artifactPath}`],
       );
     }
 
@@ -665,11 +910,14 @@ await test("local IO: nonfinal consensus, trial rejection and structural complet
     );
     assert.deepEqual(task.stages[0], ready.stages[0]);
     if (trimmed) {
-      assert.deepEqual(trimmed.result, [task]);
+      assert.deepEqual(trimmed.result, {
+        answers: [task],
+        candidateCid: (await f.host.content.snapshot()).headCid,
+      });
       metadataReads(trimmed.io, complete ? ["a", "d"] : ["a"]);
       assert.deepEqual(
         trimmed.io.bindings.flatMap((b) => b.paths),
-        [`${squad}/squad.json`, taskFile("a")],
+        [`/squad.json`, taskFile("a")],
       );
     }
   }
@@ -775,12 +1023,12 @@ await test("partial expansion detects original duplicate submissions after stage
       assert.deepEqual(measured().bindings, []);
       assert.deepEqual(
         measured().downloads.map(({ path }) => path),
-        [`${squad}/squad.json`, taskFile("a"), taskFile("b")],
+        [`/squad.json`, taskFile("a"), taskFile("b")],
       );
       assert.deepEqual(measured().inspections, []);
       assert.deepEqual(f.contents(), before);
     } else {
-      const answers = await run();
+      const { answers } = await run();
       const io = measured();
       const all = await f.core.query({ type: "task.list" });
       assert.deepEqual(answers, [all]);
@@ -904,9 +1152,7 @@ for (const [object, defect] of [
     const inspected = [contractPath, artifactPath, bundlePath];
     assert.deepEqual(
       sample.io.inspections.map((t) => t.path),
-      inspected
-        .slice(0, inspected.indexOf(path) + 1)
-        .map((p) => `${squad}/${p}`),
+      inspected.slice(0, inspected.indexOf(path) + 1).map((p) => `/${p}`),
     );
     assert.deepEqual(sample.io.bindings, []);
     assert.equal(sample.io.commits, 0);
@@ -965,7 +1211,7 @@ await test("local writes classify squad, stage structure, and task lifecycle act
           : undefined;
     assert.deepEqual(
       io.inspections.map((t) => t.path),
-      frozen ? [`${squad}/${frozen}`] : [],
+      frozen ? [`/${frozen}`] : [],
     );
   };
   const bulletinId = `bul-${(await f.core.query(get)).rev + 3}`;
@@ -1086,9 +1332,9 @@ for (const kind of ["review", "check"] as const) {
     assert.deepEqual(
       io.inspections.map((t) => t.path),
       [
-        `${squad}/assets/a`,
-        `${squad}/tasks/a/stages/s/sub-${submissionId}`,
-        ...(kind === "check" ? [`${squad}/assets/contract`] : []),
+        `/assets/a`,
+        `/tasks/a/stages/s/sub-${submissionId}`,
+        ...(kind === "check" ? [`/assets/contract`] : []),
       ],
     );
     assert.equal(
@@ -1204,7 +1450,7 @@ await test("missing workspace or a legacy workspace record is corrupt, not migra
 
 await test("public collection queries and changed file CIDs reflect their own step", async () => {
   const { core, calls, host } = fixture();
-  const results = await core.batch({
+  const { answers: results } = await core.batch({
     ...auth,
     operations: [
       write({ type: "bulletin.post", text: "one" }),
@@ -1233,9 +1479,9 @@ await test("public collection queries and changed file CIDs reflect their own st
   assert.equal(calls.commits, 1);
   const inspect = host.content.inspect.bind(host.content);
   host.content.inspect = (request) =>
-    request.target.path === `${squad}/tasks`
+    request.target.path === `/tasks`
       ? Promise.resolve({
-          rootCid: request.target.root!,
+          rootCid: request.target.root,
           cid: digest,
           node: { kind: "directory" },
         })
@@ -1262,8 +1508,8 @@ await test("directory answers equal real IPAB commits; read only the directory C
   const { host, tree, calls, core } = fixture({ ...initial, name: "demo" });
   const root = "bafybeigudyp54s4h4sup4maocb7tk4nmyhhu6yx6eyl3gcgx2rrq4ybcj4";
   const assets = "bafybeib77abr6s56j46ozpj5ndimuzfg4tdlwoixhnu76zjcyssubpnjni";
-  tree.set(squad, root);
-  tree.set(squad + "/assets", assets);
+  tree.set("/", root);
+  tree.set("/assets", assets);
   // Kernel 0.3.1-rc.1: initial squad.json and assets/bin containing 1 MiB of zeros.
   const prefix = Buffer.from(
     "3aa265726f6f747381d82a58250001701220d41e1fde4b87e4a8fe300e107f3571acc1cf4f62fe2617b308d7d4630e60224f6776657273696f6e01930101701220d41e1fde4b87e4a8fe300e107f3571acc1cf4f62fe2617b308d7d4630e60224f12320a24017012203ff8031f4bbe4f3cecbd3d68d0ca64a6e4c6bb39173b69ff6522c4a540bda96a12066173736574731885824012350a240170122085b9e78f9da6068153d147652b68db540465053640fecc67f6234310b1659fbe120a73717561642e6a736f6e1890010a020801",
@@ -1321,7 +1567,9 @@ await test("directory answers equal real IPAB commits; read only the directory C
       cursor: "2",
     });
   };
-  const [one, top, more, child, leaf, two] = await core.batch({
+  const {
+    answers: [one, top, more, child, leaf, two],
+  } = await core.batch({
     ...auth,
     operations: [
       write(create),
@@ -1378,8 +1626,13 @@ await test("directory answers equal real IPAB commits; read only the directory C
 });
 await test("bad index, missing parents, unsafe identities, bounded retries and storage failures", async () => {
   const { host, core, seed, calls } = fixture();
-  for (const path of ["", "/", "/a/../b", "/a//b", "a"])
-    assert.throws(() => new api.SilvermoonCore({ squad: path, host }), {
+  for (const options of [
+    {},
+    { host, squad: "/old" },
+    { root: host, host },
+    { root: host, squad: "/old" },
+  ])
+    assert.throws(() => Reflect.construct(api.SilvermoonCore, [options]), {
       code: "INVALID_ARGUMENT",
     });
   for (const actor of [
@@ -1479,13 +1732,14 @@ for (const v of vectors)
     assert.equal(calls.commits, v.error || v.method === "query" ? 0 : 1);
     const last =
       v.method === "batch" ? (v.params as Batch).operations.at(-1) : undefined;
+    const answers = Array.isArray(v.result)
+      ? v.result
+      : (v.result as { answers?: unknown[] } | undefined)?.answers;
     const tasks =
-      last?.kind === "query" &&
-      last.query.type === "task.list" &&
-      Array.isArray(v.result)
-        ? (v.result.at(-1) as unknown)
+      last?.kind === "query" && last.query.type === "task.list" && answers
+        ? (answers.at(-1) as unknown)
         : initialTasks;
-    const reloaded = new api.SilvermoonCore({ host, squad });
+    const reloaded = new api.SilvermoonCore({ root: host });
     assert.deepEqual(await reloaded.query({ type: "task.list" }), tasks);
     assert.deepEqual(await core.query({ type: "bulletin.list" }), []);
   });
@@ -1511,9 +1765,7 @@ await test("pinned L1 reads, pagination, isolation and missing paths", async () 
   assert.deepEqual(raw, { base64: "YWI=" });
   assert.equal(calls.snapshots, 1);
   assert.equal(calls.commits, 0);
-  assert.deepEqual(calls.downloads, [
-    { root: "ba", path: `${squad}/assets/raw` },
-  ]);
+  assert.deepEqual(calls.downloads, [{ root: "ba", path: `/assets/raw` }]);
   await assert.rejects(core.query({ type: "read", path: "missing" }), {
     code: "NOT_FOUND",
   });
@@ -1539,10 +1791,13 @@ await test("whole batch retries discard earlier answers, never cross generations
       ...auth,
       operations: [read(get), write(create), read(get)],
     }),
-    [
-      { ...initial, rev: 10 },
-      { ...initial, rev: 11 },
-    ],
+    {
+      answers: [
+        { ...initial, rev: 10 },
+        { ...initial, rev: 11 },
+      ],
+      candidateCid: "bchangeda",
+    },
   );
   assert.equal(calls.commits, 2);
   const other = fixture();
@@ -1576,7 +1831,9 @@ await test("independent concurrent overlays cannot lose a write", async () => {
 });
 await test("read own writes and freeze nested answers; sparse task access", async () => {
   const { core, calls } = fixture();
-  const [before, after, raw] = await core.batch({
+  const {
+    answers: [before, after, raw],
+  } = await core.batch({
     ...auth,
     operations: [
       write(create),
@@ -1656,7 +1913,7 @@ await test("exact input, trusted identity, damaged storage and overflow", async 
     { code: "FORBIDDEN" },
   );
   await assert.rejects(
-    new api.SilvermoonCore({ host, squad, authorize: () => false }).apply({
+    new api.SilvermoonCore({ root: host, authorize: () => false }).apply({
       ...auth,
       action: create,
     }),
@@ -1673,7 +1930,7 @@ await test("exact input, trusted identity, damaged storage and overflow", async 
 await test("verify frozen content and role, project attestations, propagate ledger consensus", async () => {
   const { core, tree } = fixture();
   const review = { kind: "review", id: "qa", reviewer: "dev" } as const;
-  tree.set(`${squad}/tasks/a/stages/s/sub-9`, digest);
+  tree.set(`/tasks/a/stages/s/sub-9`, digest);
   const gate = { type: "task.stage.gate.add", ...stage, gate: review } as const;
   await core.batch({
     ...auth,
@@ -1794,7 +2051,7 @@ async function proposed(withTail = false) {
   const { core, tree } = env;
   const submissionId = withTail ? 8 : 7;
   const artifactPath = `tasks/a/stages/s/sub-${submissionId}`;
-  tree.set(`${squad}/${artifactPath}`, digest);
+  tree.set(`/${artifactPath}`, digest);
   const gate = {
     type: "task.stage.gate.add",
     ...stage,
@@ -1887,16 +2144,20 @@ await test("historical Andon survives deletion, batch reads and same-ID re-creat
   );
   assert.equal(calls.commits, commits);
   assert.deepEqual(await core.query(taskQuery), stopped);
-  const [removed] = await core.batch({
+  const {
+    answers: [removed],
+  } = await core.batch({
     ...auth,
     operations: [write(remove), read(taskQuery)],
   });
   assert(removed && "andon" in removed);
   assert.deepEqual(removed.andon, stopped.andon);
-  const reloaded = new api.SilvermoonCore({ host, squad });
+  const reloaded = new api.SilvermoonCore({ root: host });
   assert.deepEqual(await reloaded.query(taskQuery), removed);
   await assert.rejects(reloaded.query(stageQuery), { code: "NOT_FOUND" });
-  const [missingAgain, rebuilt, renewed] = await reloaded.batch({
+  const {
+    answers: [missingAgain, rebuilt, renewed],
+  } = await reloaded.batch({
     ...auth,
     operations: [
       write(change),
@@ -2032,7 +2293,7 @@ for (const type of ["task.raiseAndon", "task.resolveAndon"] as const)
       authorizations++;
       return true;
     };
-    const entry = new api.SilvermoonCore({ host, squad, authorize });
+    const entry = new api.SilvermoonCore({ root: host, authorize });
     const user = { kind: "user", keyId: "alice" } as const;
     await assert.rejects(
       // @ts-expect-error User is not a public actor; exercise untyped callers.
@@ -2040,9 +2301,9 @@ for (const type of ["task.raiseAndon", "task.resolveAndon"] as const)
       { code: "FORBIDDEN" },
     );
     await assert.rejects(
+      // @ts-expect-error User is not a public actor.
       entry.batch({
         ...auth,
-        // @ts-expect-error User is not a public actor.
         actor: user,
         operations: [read(task), write(action)],
       }),
@@ -2208,7 +2469,9 @@ await test("deleting the final pending stage cannot complete a stopped task", as
     reason: "resume",
   } as const;
   const commits = calls.commits;
-  const [trimmed] = await core.batch({
+  const {
+    answers: [trimmed],
+  } = await core.batch({
     ...auth,
     operations: [write(remove), read(query)],
   });
@@ -2225,7 +2488,9 @@ await test("deleting the final pending stage cannot complete a stopped task", as
   );
   assert.equal(calls.commits, commits + 1);
   assert.deepEqual(await core.query(query), trimmed);
-  const [paused, edited, reactivated, completed] = await core.batch({
+  const {
+    answers: [paused, edited, reactivated, completed],
+  } = await core.batch({
     ...auth,
     operations: [
       write({ type: "task.deactivate", taskId: "a", reason: "pause" }),

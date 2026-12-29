@@ -1,4 +1,4 @@
-# Silvermoon Core ABI 0.1.0
+# Silvermoon Core ABI 0.2.0
 
 `@silvermoon-ai/core-protocol` 提供 ESM 和 TypeScript 声明：
 
@@ -13,8 +13,9 @@ console.log(schema.$id, vectors.length);
 `resolveJsonModule`。
 
 本包定义语言无关的进程内调用契约，不包含状态机实现、RPC 服务或 IPAB 客户端。
-实现声明支持的 ABI 版本。每个实例绑定一个 Squad 和一个 Host 连接；方法参数不重复传入
-Squad、根 CID、版本、方法名或请求 ID。不同实例可以共享 Host。
+实现声明支持的 ABI 版本。每个实例由可信调用层注入一个 Squad 的根客户端；客户端、
+临时根句柄及租约不属于 JSON
+ABI。方法参数不重复传入 Squad、根 CID、版本、方法名或请求 ID。
 
 ## 调用约定
 
@@ -22,14 +23,14 @@ Squad、根 CID、版本、方法名或请求 ID。不同实例可以共享 Host
 方法由调用方选择，不做 JSON-RPC 封装。成功直接返回 JSON 值；失败走语言绑定的独立错误通道，
 传递 `Error`，不把错误当作成功结果。同步或异步不影响语义。
 
-| 方法    | 参数定义                                                     | 成功结果                                             |
-| ------- | ------------------------------------------------------------ | ---------------------------------------------------- |
-| `query` | `Query`                                                      | 按 `type` 选择 `<type>Result`，如 `task.getResult`   |
-| `apply` | `Apply`：`actor`、`expectedGeneration`、`action`             | `ApplyResult`，即 `null`                             |
-| `batch` | `Batch`：非空 `operations`，含写入才携带同一对身份与世代字段 | `BatchResult`，仅含按查询顺序排列的答案，纯写为 `[]` |
+| 方法    | 参数定义                                                     | 成功结果                                                                                              |
+| ------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `query` | `Query`                                                      | 按 `type` 选择 `<type>Result`，如 `task.getResult`                                                    |
+| `apply` | `Apply`：`actor`、`expectedGeneration`、`action`             | `ApplyResult`：`{ candidateCid }`                                                                     |
+| `batch` | `Batch`：非空 `operations`，含写入才携带同一对身份与世代字段 | `ReadBatchResult` 为答案数组；`WriteBatchResult` 为 `{ answers, candidateCid }`，纯写时 `answers: []` |
 
 例如下面是 `batch` 的**参数本身**。从版本 0 开始时成功返回
-`[{"id":"bul-1","text":"发布","atRev":1}]`。
+`{"answers":[{"id":"bul-1","text":"发布","atRev":1}],"candidateCid":"baa"}`（CID 仅作示意）。
 
 ```json
 {
@@ -50,6 +51,15 @@ Squad、根 CID、版本、方法名或请求 ID。不同实例可以共享 Host
 JSON；拒绝重复键、未知协议字段、非有限数值和超出安全范围的整数。
 版本号范围为 0 至 9007199254740991，禁止回绕。对象键次序无意义，数组次序有意义。
 `Digest` 仅做词法检查，可信调用层还须核验真实 CID、冻结内容和路径边界。
+写回执的 `candidateCid` 来自本次临时根提交，不代表正式发布或 RPC 成功。
+输入资源需在调用前绑定到同一临时根的对应路径；只上传或绑定到其他根不算可见。
+Runtime 负责候选的租约和正式路径的条件发布。旧的 `apply: null`
+和含写批的答案数组不再是有效写回执。
+新冻结的 `contractPath`、检查包 `bundlePath` 使用 `FrozenInputPath`：拒绝
+`tasks` 和 `tasks/<id>` 这两个账本文件的祖先层级，
+即使它们已存在于固定根，也不能冻结会被账本写入改变的 CID。此限制不影响 L1 原始读取或
+`tasks/<id>/stages/<stageId>/sub-<rev>`
+交付物。历史上的不安全引用在提案或签收复核时返回 `CORRUPT_STATE`。
 
 ## 查询面
 

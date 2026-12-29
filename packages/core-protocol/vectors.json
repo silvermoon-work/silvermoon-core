@@ -28,38 +28,41 @@
         { "kind": "query", "query": { "type": "task.list" } }
       ]
     },
-    "result": [
-      {
-        "id": "demo",
-        "title": "",
-        "description": "",
-        "status": "backlog",
-        "priority": "normal",
-        "rev": 1,
-        "updatedAtRev": 1,
-        "workspace": "",
-        "andon": null,
-        "lastInvalidation": null,
-        "directives": [],
-        "stages": []
-      },
-      [
+    "result": {
+      "answers": [
         {
           "id": "demo",
           "title": "",
           "description": "",
           "status": "backlog",
           "priority": "normal",
-          "rev": 2,
-          "updatedAtRev": 2,
-          "workspace": "  runtime://示例/../工作区  ",
+          "rev": 1,
+          "updatedAtRev": 1,
+          "workspace": "",
           "andon": null,
-          "lastInvalidation": { "atRev": 2, "reason": "task.setWorkspace" },
+          "lastInvalidation": null,
           "directives": [],
           "stages": []
-        }
-      ]
-    ],
+        },
+        [
+          {
+            "id": "demo",
+            "title": "",
+            "description": "",
+            "status": "backlog",
+            "priority": "normal",
+            "rev": 2,
+            "updatedAtRev": 2,
+            "workspace": "  runtime://示例/../工作区  ",
+            "andon": null,
+            "lastInvalidation": { "atRev": 2, "reason": "task.setWorkspace" },
+            "directives": [],
+            "stages": []
+          }
+        ]
+      ],
+      "candidateCid": "baa"
+    },
     "final": {
       "generation": "11111111-1111-4111-8111-111111111111",
       "name": "示例",
@@ -139,7 +142,7 @@
       "expectedGeneration": "11111111-1111-4111-8111-111111111111",
       "action": { "type": "squad.setName", "name": "新名" }
     },
-    "result": null,
+    "result": { "candidateCid": "baa" },
     "final": {
       "name": "新名",
       "description": "",
@@ -169,20 +172,23 @@
         { "kind": "apply", "action": { "type": "squad.setName", "name": "丙" } }
       ]
     },
-    "result": [
-      {
-        "name": "甲",
-        "description": "",
-        "generation": "11111111-1111-4111-8111-111111111111",
-        "rev": 0
-      },
-      {
-        "name": "乙",
-        "description": "",
-        "generation": "11111111-1111-4111-8111-111111111111",
-        "rev": 1
-      }
-    ],
+    "result": {
+      "answers": [
+        {
+          "name": "甲",
+          "description": "",
+          "generation": "11111111-1111-4111-8111-111111111111",
+          "rev": 0
+        },
+        {
+          "name": "乙",
+          "description": "",
+          "generation": "11111111-1111-4111-8111-111111111111",
+          "rev": 1
+        }
+      ],
+      "candidateCid": "baa"
+    },
     "final": {
       "name": "丙",
       "description": "",
@@ -283,9 +289,7 @@
     ],
     "method": "batch",
     "params": {
-      "actor": {
-        "kind": "assistant"
-      },
+      "actor": { "kind": "assistant" },
       "expectedGeneration": "11111111-1111-4111-8111-111111111111",
       "operations": [
         {
@@ -304,13 +308,7 @@
             "stageId": "s"
           }
         },
-        {
-          "kind": "query",
-          "query": {
-            "type": "task.get",
-            "taskId": "a"
-          }
-        },
+        { "kind": "query", "query": { "type": "task.get", "taskId": "a" } },
         {
           "kind": "apply",
           "action": {
@@ -320,57 +318,49 @@
             "reason": "resume"
           }
         },
-        {
-          "kind": "query",
-          "query": {
-            "type": "task.list"
-          }
-        }
+        { "kind": "query", "query": { "type": "task.list" } }
       ]
     },
-    "result": [
-      {
-        "id": "a",
-        "title": "A",
-        "description": "",
-        "status": "backlog",
-        "priority": "normal",
-        "rev": 7,
-        "updatedAtRev": 7,
-        "workspace": "",
-        "andon": {
-          "atRev": 5,
-          "taskRev": 3,
-          "stageId": "s",
-          "reason": "pause"
-        },
-        "lastInvalidation": {
-          "atRev": 7,
-          "reason": "task.stage.remove"
-        },
-        "directives": [],
-        "stages": []
-      },
-      [
+    "result": {
+      "answers": [
         {
           "id": "a",
           "title": "A",
           "description": "",
           "status": "backlog",
           "priority": "normal",
-          "rev": 8,
-          "updatedAtRev": 8,
+          "rev": 7,
+          "updatedAtRev": 7,
           "workspace": "",
-          "andon": null,
-          "lastInvalidation": {
-            "atRev": 8,
-            "reason": "resume"
+          "andon": {
+            "atRev": 5,
+            "taskRev": 3,
+            "stageId": "s",
+            "reason": "pause"
           },
+          "lastInvalidation": { "atRev": 7, "reason": "task.stage.remove" },
           "directives": [],
           "stages": []
-        }
-      ]
-    ],
+        },
+        [
+          {
+            "id": "a",
+            "title": "A",
+            "description": "",
+            "status": "backlog",
+            "priority": "normal",
+            "rev": 8,
+            "updatedAtRev": 8,
+            "workspace": "",
+            "andon": null,
+            "lastInvalidation": { "atRev": 8, "reason": "resume" },
+            "directives": [],
+            "stages": []
+          }
+        ]
+      ],
+      "candidateCid": "baa"
+    },
     "final": {
       "name": "demo",
       "description": "",
@@ -409,9 +399,7 @@
     ],
     "method": "batch",
     "params": {
-      "actor": {
-        "kind": "assistant"
-      },
+      "actor": { "kind": "assistant" },
       "expectedGeneration": "11111111-1111-4111-8111-111111111111",
       "operations": [
         {
@@ -422,13 +410,7 @@
             "description": "rollback"
           }
         },
-        {
-          "kind": "query",
-          "query": {
-            "type": "task.get",
-            "taskId": "a"
-          }
-        },
+        { "kind": "query", "query": { "type": "task.get", "taskId": "a" } },
         {
           "kind": "apply",
           "action": {
@@ -440,11 +422,7 @@
         }
       ]
     },
-    "error": {
-      "code": "STALE",
-      "message": "安灯版本失配",
-      "index": 2
-    },
+    "error": { "code": "STALE", "message": "安灯版本失配", "index": 2 },
     "final": {
       "name": "demo",
       "description": "",
@@ -483,10 +461,7 @@
     ],
     "method": "apply",
     "params": {
-      "actor": {
-        "kind": "worker",
-        "role": "dev"
-      },
+      "actor": { "kind": "worker", "role": "dev" },
       "expectedGeneration": "11111111-1111-4111-8111-111111111111",
       "action": {
         "type": "task.resolveAndon",
@@ -495,10 +470,7 @@
         "reason": "resume"
       }
     },
-    "error": {
-      "code": "FORBIDDEN",
-      "message": "仅 Assistant 可解除安灯"
-    },
+    "error": { "code": "FORBIDDEN", "message": "仅 Assistant 可解除安灯" },
     "final": {
       "name": "demo",
       "description": "",
@@ -537,9 +509,7 @@
     ],
     "method": "batch",
     "params": {
-      "actor": {
-        "kind": "assistant"
-      },
+      "actor": { "kind": "assistant" },
       "expectedGeneration": "11111111-1111-4111-8111-111111111111",
       "operations": [
         {
@@ -547,42 +517,36 @@
           "action": {
             "type": "task.close",
             "taskId": "a",
-            "resolution": {
-              "kind": "obsolete"
-            },
+            "resolution": { "kind": "obsolete" },
             "reason": "retired"
           }
         },
-        {
-          "kind": "query",
-          "query": {
-            "type": "task.list"
-          }
-        }
+        { "kind": "query", "query": { "type": "task.list" } }
       ]
     },
-    "result": [
-      [
-        {
-          "id": "a",
-          "title": "A",
-          "description": "",
-          "status": "closed",
-          "priority": "normal",
-          "rev": 7,
-          "updatedAtRev": 8,
-          "workspace": "",
-          "andon": null,
-          "lastInvalidation": null,
-          "directives": [],
-          "stages": [],
-          "resolution": {
-            "kind": "obsolete"
-          },
-          "reason": "retired"
-        }
-      ]
-    ],
+    "result": {
+      "answers": [
+        [
+          {
+            "id": "a",
+            "title": "A",
+            "description": "",
+            "status": "closed",
+            "priority": "normal",
+            "rev": 7,
+            "updatedAtRev": 8,
+            "workspace": "",
+            "andon": null,
+            "lastInvalidation": null,
+            "directives": [],
+            "stages": [],
+            "resolution": { "kind": "obsolete" },
+            "reason": "retired"
+          }
+        ]
+      ],
+      "candidateCid": "baa"
+    },
     "final": {
       "name": "demo",
       "description": "",
