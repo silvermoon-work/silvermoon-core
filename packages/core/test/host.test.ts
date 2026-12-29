@@ -66,7 +66,9 @@ function fixture(meta: Squad = initial) {
     const cid = "bf" + "a".repeat(files.size);
     files.set(
       cid,
-      Buffer.from(typeof data === "string" ? data : JSON.stringify(data)),
+      data instanceof Uint8Array
+        ? data
+        : Buffer.from(typeof data === "string" ? data : JSON.stringify(data)),
     );
     heads.get(head)!.set(`${squad}/${path}`, cid);
   }
@@ -76,7 +78,12 @@ function fixture(meta: Squad = initial) {
   tree.set(squad, "broot");
   const calls = {
     commits: 0,
+    bindings: [] as { root: string; paths: string[] }[],
     downloads: [] as Target[],
+    inspections: [] as Target[],
+    lists: [] as Target[],
+    cars: [] as Target[],
+    uploads: 0,
     snapshots: 0,
     conflict: false,
     unknown: false,
@@ -99,9 +106,11 @@ function fixture(meta: Squad = initial) {
         return Promise.resolve({ headCid: head, cursor: "1" });
       },
       inspect({ target }) {
+        calls.inspections.push(target);
         return Promise.resolve(resolve(target));
       },
       list({ target, after, limit }) {
+        calls.lists.push(target);
         const { rootCid, cid } = resolve(target);
         const all = ["assets", "squad.json"]
           .map((name) => ({
@@ -125,9 +134,13 @@ function fixture(meta: Squad = initial) {
           const prior = head;
           head = "bchanged";
           heads.set(head, new Map(heads.get(prior)));
+          const manifestCid = heads.get(prior)!.get(`${squad}/squad.json`)!;
+          const manifest = JSON.parse(
+            Buffer.from(files.get(manifestCid)!).toString(),
+          ) as Squad;
           seed("squad.json", {
-            ...initial,
-            rev: 10,
+            ...manifest,
+            rev: Math.max(10, manifest.rev + 1),
             generation: calls.rollback
               ? "22222222-2222-4222-8222-222222222222"
               : generation,
@@ -143,16 +156,22 @@ function fixture(meta: Squad = initial) {
         const previousHead = head;
         head += "a";
         heads.set(head, next);
+        calls.bindings.push({
+          root: expectedHead,
+          paths: changes.map((c) => c.path),
+        });
         if (calls.unknown) throw new Error("connection lost");
         return Promise.resolve({ headCid: head, cursor: "2", previousHead });
       },
     },
     uploadFile(source) {
+      calls.uploads++;
       const cid = "bf" + "a".repeat(files.size);
       files.set(cid, source);
       return Promise.resolve({ cid, protectedUntil: "1" });
     },
-    downloadCar() {
+    downloadCar({ target }) {
+      calls.cars.push(target);
       throw new Error("No CAR available");
     },
     downloadFile({ target }) {
@@ -172,7 +191,917 @@ function fixture(meta: Squad = initial) {
   const core = new api.SilvermoonCore({ host, squad });
   const link = (path: string, cid: string) =>
     heads.get(head)!.set(`${squad}/${path}`, cid);
-  return { core, calls, tree, seed, host, link };
+  function contents() {
+    return [...heads.get(head)!]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([path, cid]) => [
+        path,
+        files.has(cid)
+          ? { base64: Buffer.from(files.get(cid)!).toString("base64") }
+          : { cid },
+      ]);
+  }
+  function directory(path: string) {
+    link(path, digest);
+  }
+  const unlink = (path: string) => heads.get(head)!.delete(`${squad}/${path}`);
+  return { core, calls, tree, seed, host, contents, directory, link, unlink };
+}
+
+const taskFile = (id: string) => `${squad}/tasks/${id}/task.json`;
+const title = { type: "task.setTitle", taskId: "a", title: "new" } as const;
+const priority = {
+  type: "task.setPriority",
+  taskId: "a",
+  priority: "high",
+} as const;
+const close = {
+  type: "task.close",
+  taskId: "a",
+  reason: "done",
+  resolution: { kind: "obsolete" },
+} as const;
+function ledger(taskId: string, target: string, stageId = "s"): Action {
+  return {
+    type: "task.stage.gate.add",
+    taskId,
+    stageId,
+    gate: {
+      kind: "ledger",
+      id: `wait-${target}`,
+      op: "task-terminal",
+      taskId: target,
+      acceptedStatuses: ["completed", "closed"],
+    },
+  };
+}
+async function prepareSubmission(
+  f: ReturnType<typeof fixture>,
+  taskId: string,
+  stageId = "s",
+) {
+  const task = await f.core.query({ type: "task.get", taskId });
+  const { rev } = await f.core.query(get);
+  const artifactPath = `tasks/${taskId}/stages/${stageId}/sub-${rev + 1}`;
+  f.directory(artifactPath);
+  f.seed(`${artifactPath}/evidence.txt`, `evidence for ${taskId}`);
+  return {
+    id: rev + 1,
+    action: {
+      type: "task.stage.submission.propose",
+      taskId,
+      stageId,
+      expectedTaskRev: task.rev,
+      artifactPath,
+      artifactDigest: digest,
+      summary: "evidence",
+    },
+  } as const;
+}
+async function submit(
+  f: ReturnType<typeof fixture>,
+  taskId: string,
+  stageId = "s",
+) {
+  const { id, action } = await prepareSubmission(f, taskId, stageId);
+  await f.core.apply({ ...worker, action });
+  return id;
+}
+async function tasks(ids: string[], actions: Action[] = []) {
+  const f = fixture();
+  for (const id of ids) {
+    f.directory(`assets/${id}`);
+    f.seed(`assets/${id}/contract.txt`, `contract for ${id}`);
+  }
+  await f.core.batch({
+    ...auth,
+    operations: [
+      ...ids.flatMap((taskId) => [
+        write({ ...create, taskId }),
+        write({ ...title, taskId, title: "initial title" }),
+        write({ ...insert, taskId, contractPath: `assets/${taskId}` }),
+      ]),
+      ...actions.map(write),
+    ],
+  });
+  return f;
+}
+
+function measure({ calls }: ReturnType<typeof fixture>) {
+  const start = {
+    downloads: calls.downloads.length,
+    inspections: calls.inspections.length,
+    lists: calls.lists.length,
+    cars: calls.cars.length,
+    bindings: calls.bindings.length,
+  };
+  const commits = calls.commits;
+  const uploads = calls.uploads;
+  return () => ({
+    downloads: calls.downloads.slice(start.downloads),
+    inspections: calls.inspections.slice(start.inspections),
+    lists: calls.lists.slice(start.lists),
+    cars: calls.cars.slice(start.cars),
+    bindings: calls.bindings.slice(start.bindings),
+    commits: calls.commits - commits,
+    uploads: calls.uploads - uploads,
+  });
+}
+type Measurement = ReturnType<ReturnType<typeof measure>>;
+function metadataReads(io: Measurement, ids: string[]) {
+  assert.deepEqual(
+    io.downloads.map((t) => t.path).sort(),
+    [`${squad}/squad.json`, ...ids.map(taskFile)].sort(),
+  );
+}
+
+for (const size of [4, 24]) {
+  for (const action of [title, priority]) {
+    await test(`local IO: ${action.type} with ${size} tasks`, async () => {
+      const others = Array.from({ length: size - 1 }, (_, i) => `d${i}`);
+      const f = await tasks(
+        ["a", ...others],
+        others.map((taskId) => ({ type: "task.activate", taskId })),
+      );
+      for (const taskId of others) await submit(f, taskId);
+      const query = { type: "task.get", taskId: "a" } as const;
+      const field = action.type === "task.setTitle" ? "title" : "priority";
+      const expected =
+        action.type === "task.setTitle" ? action.title : action.priority;
+      assert.notEqual((await f.core.query(query))[field], expected);
+      const before = f.contents();
+      const measured = measure(f);
+      const result = await f.core.apply({ ...auth, action });
+      const io = measured();
+      assert.equal((await f.core.query(query))[field], expected);
+      if (process.env.SILVERMOON_HOST_TRACE === "1") {
+        console.log(
+          JSON.stringify({
+            case: `${action.type}/${size}`,
+            before,
+            result,
+            tree: f.contents(),
+            io,
+          }),
+        );
+        return;
+      }
+      metadataReads(io, ["a"]);
+      assert.deepEqual([...io.inspections, ...io.cars, ...io.lists], []);
+      assert.deepEqual(
+        io.bindings.flatMap((b) => b.paths),
+        [`${squad}/squad.json`, taskFile("a")],
+      );
+    });
+  }
+}
+
+async function compareCase(
+  name: string,
+  f: ReturnType<typeof fixture>,
+  run: () => Promise<unknown>,
+) {
+  const before = f.contents();
+  const measured = measure(f);
+  let result: unknown;
+  try {
+    result = await run();
+  } catch (error) {
+    if (!(error instanceof api.CoreError)) throw error;
+    result = { code: error.code, index: error.index };
+    assert.deepEqual(f.contents(), before);
+  }
+  const io = measured();
+  if (process.env.SILVERMOON_HOST_TRACE === "1") {
+    console.log(
+      JSON.stringify({ case: name, before, result, tree: f.contents(), io }),
+    );
+    return;
+  }
+  return { result, io };
+}
+
+await test("local IO: create, duplicate and orphan", async () => {
+  const f = await tasks(["a", "d"]);
+  const action = { ...create, taskId: "x" };
+  const apply = () => f.core.apply({ ...auth, action });
+  const newTask = await compareCase("new task", f, apply);
+  const duplicate = await compareCase("duplicate task", f, apply);
+  const orphanPath = "tasks/y/task.json";
+  f.seed(orphanPath, "{}");
+  const orphan = await compareCase("orphan task", f, () =>
+    f.core.apply({ ...auth, action: { ...create, taskId: "y" } }),
+  );
+  if (!newTask || !duplicate || !orphan) return;
+  metadataReads(newTask.io, []);
+  assert.deepEqual(
+    newTask.io.inspections.map((t) => t.path),
+    [taskFile("x")],
+  );
+  metadataReads(duplicate.io, ["x"]);
+  assert.deepEqual(duplicate.result, {
+    code: "ALREADY_EXISTS",
+    index: undefined,
+  });
+  assert.equal(duplicate.io.commits, 0);
+  metadataReads(orphan.io, []);
+  assert.deepEqual(
+    orphan.io.inspections.map((t) => t.path),
+    [taskFile("y")],
+  );
+  assert.deepEqual(orphan.result, { code: "CORRUPT_STATE", index: undefined });
+  assert.equal(orphan.io.commits, 0);
+});
+
+await test("local IO: new Ledger edges traverse the historical closure, including future stages", async () => {
+  const f = await tasks(
+    ["a", "b", "c", "d"],
+    [
+      { ...insert, taskId: "b", stageId: "future" },
+      ledger("a", "b"),
+      ledger("b", "c", "future"),
+    ],
+  );
+  for (const [source, target, ids, code] of [
+    ["c", "absent", ["c"], "NOT_FOUND"],
+    ["c", "c", ["c"], "CYCLE"],
+    ["b", "a", ["a", "b", "c"], "CYCLE"],
+    ["c", "a", ["a", "b", "c"], "CYCLE"],
+    ["a", "c", ["a", "b", "c"], null],
+  ] as const) {
+    const sample = await compareCase(`edge ${source}/${target}`, f, () =>
+      f.core.batch({
+        ...auth,
+        operations: [
+          write({ ...title, taskId: source }),
+          write(ledger(source, target)),
+        ],
+      }),
+    );
+    if (!sample) continue;
+    metadataReads(sample.io, [...ids]);
+    assert.deepEqual(sample.result, code ? { code, index: 1 } : []);
+    assert.equal(sample.io.commits, code ? 0 : 1);
+  }
+  await f.core.apply({ ...auth, action: { ...close, taskId: "b" } });
+  const sample = await compareCase("terminal edge cutoff", f, () =>
+    f.core.apply({ ...auth, action: ledger("c", "b") }),
+  );
+  if (!sample) return;
+  metadataReads(sample.io, ["b", "c"]);
+  assert.equal(sample.result, null);
+});
+
+for (const mode of ["complete", "close"] as const) {
+  await test(`local IO: ${mode} scans and propagates to a reverse-ordered fixed point`, async () => {
+    const f = await tasks(
+      ["z", "b", "a", "d", "m"],
+      [
+        ledger("a", "b"),
+        ledger("b", "z"),
+        {
+          type: "task.stage.gate.add",
+          taskId: "m",
+          stageId: "s",
+          gate: {
+            kind: "ledger",
+            id: "opposite",
+            op: "task-terminal",
+            taskId: "z",
+            acceptedStatuses: [mode === "complete" ? "closed" : "completed"],
+          },
+        },
+        ...["a", "b", "z", "m"].map((taskId) => ({
+          type: "task.activate" as const,
+          taskId,
+        })),
+        ...["one", "two"].map((id) => ({
+          type: "task.stage.gate.add" as const,
+          taskId: "z",
+          stageId: "s",
+          gate: { kind: "review" as const, id, reviewer: "user" },
+        })),
+      ],
+    );
+    for (const [taskId, closure] of [
+      ["a", ["a", "b", "z"]],
+      ["b", ["b", "z"]],
+      ["m", ["m", "z"]],
+    ] as const) {
+      const proposalIO = measure(f);
+      // submit also reads the task's revision and the squad revision up front.
+      await submit(f, taskId);
+      if (process.env.SILVERMOON_HOST_TRACE !== "1") {
+        assert.deepEqual(
+          proposalIO()
+            .downloads.map((t) => t.path)
+            .sort(),
+          [
+            ...closure.flatMap((id) => [taskFile(id), taskFile(id)]),
+            ...Array<string>(3).fill(`${squad}/squad.json`),
+          ].sort(),
+        );
+      }
+    }
+    const submissionId = await submit(f, "z");
+    const review = {
+      type: "task.stage.submission.review",
+      taskId: "z",
+      stageId: "s",
+      submissionId,
+      gateId: "one",
+      decision: "approve",
+      via: "user-proxy",
+      confirmation: "confirmed",
+    } as const;
+    const partial = await compareCase(`partial ${mode}`, f, () =>
+      f.core.apply({ ...auth, action: review }),
+    );
+    if (partial) {
+      metadataReads(partial.io, ["z"]);
+      assert.equal(partial.result, null);
+    }
+    const sample = await compareCase(mode, f, () =>
+      f.core.batch({
+        ...auth,
+        operations: [
+          write({ ...title, taskId: "d", title: "staged" }),
+          write({ ...create, taskId: "x" }),
+          write(
+            mode === "complete"
+              ? { ...review, gateId: "two" }
+              : { ...close, taskId: "z" },
+          ),
+          read({ type: "task.list" }),
+        ],
+      }),
+    );
+    if (!sample) return;
+    metadataReads(sample.io, ["a", "b", "d", "m", "z"]);
+    assert.equal(sample.io.commits, 1);
+    assert.deepEqual(
+      sample.io.bindings.flatMap((b) => b.paths).sort(),
+      [
+        `${squad}/squad.json`,
+        ...["a", "b", "d", "x", "z"].map(taskFile),
+      ].sort(),
+    );
+    const all = await f.core.query({ type: "task.list" });
+    const [a, b, d, m, x, z] = all;
+    assert.deepEqual(
+      all.map((t) => t.id),
+      ["a", "b", "d", "m", "x", "z"],
+    );
+    const rev = (await f.core.query(get)).rev;
+    for (const task of [a!, b!]) {
+      assert.equal(task.status, "completed");
+      assert.equal(task.stages[0]?.consensusRev, rev);
+    }
+    assert.equal(d?.title, "staged");
+    assert.equal(m?.status, "active");
+    assert.equal(x?.status, "backlog");
+    assert.equal(z?.status, mode === "complete" ? "completed" : "closed");
+    assert.deepEqual(sample.result, [all]);
+  });
+}
+await test("local IO: mixed writes and reads replay from the new root on conflict", async () => {
+  const f = await tasks(["a", "d"]);
+  f.calls.conflict = true;
+  const sample = await compareCase("mixed batch with conflict", f, () =>
+    f.core.batch({
+      ...auth,
+      operations: [
+        read(get),
+        write(title),
+        write({ ...create, taskId: "x" }),
+        read({ type: "task.get", taskId: "x" }),
+        read({ type: "read", path: "tasks/x/task.json" }),
+        read({ type: "stat", path: "tasks/x/task.json" }),
+        write({ ...priority, taskId: "x" }),
+        read({ type: "task.get", taskId: "x" }),
+      ],
+    }),
+  );
+  if (!sample) return;
+  const { io, result } = sample;
+  assert.equal(io.commits, 2);
+  assert.equal(io.bindings.length, 1);
+  assert.deepEqual(io.downloads, [
+    { root: "baa", path: `${squad}/squad.json` },
+    { root: "baa", path: taskFile("a") },
+    { root: "bchanged", path: `${squad}/squad.json` },
+    { root: "bchanged", path: taskFile("a") },
+  ]);
+  const x = await f.core.query({ type: "task.get", taskId: "x" });
+  assert(Array.isArray(result));
+  assert.deepEqual(result[0], { ...initial, rev: 10 });
+  assert.deepEqual(result[1], { ...x, priority: "normal", updatedAtRev: 12 });
+  assert.deepEqual(result[4], x);
+  assert.equal(x.priority, "high");
+});
+
+await test("local IO: nonfinal consensus, trial rejection and structural completion", async () => {
+  for (const complete of [false, true]) {
+    const f = await tasks(
+      ["a", "d"],
+      [
+        { ...insert, stageId: "tail" },
+        ...(complete ? [] : [{ ...insert, stageId: "extra" }]),
+        { type: "task.activate", taskId: "a" },
+      ],
+    );
+    const query = { type: "task.get", taskId: "a" } as const;
+    const { id, action } = await prepareSubmission(f, "a");
+    const proposal = await compareCase(
+      `nonfinal consensus/${complete}`,
+      f,
+      () => f.core.apply({ ...worker, action }),
+    );
+    const ready = await f.core.query(query);
+    assert.equal(ready.status, "active");
+    const [first] = ready.stages;
+    assert(first);
+    assert.equal(first.consensusRev, id);
+    assert.equal(first.submissions[0]?.status, "consensual");
+    if (proposal) {
+      metadataReads(proposal.io, ["a"]);
+      assert.equal(proposal.io.bindings.length, 1);
+      assert.deepEqual(
+        proposal.io.inspections.map(({ path }) => path),
+        [`${squad}/assets/a`, `${squad}/${action.artifactPath}`],
+      );
+    }
+
+    const remove = {
+      type: "task.stage.remove",
+      taskId: "a",
+      stageId: "tail",
+    } as const;
+    if (!complete) {
+      const rejected = await compareCase("trial rejection", f, () =>
+        f.core.batch({
+          ...auth,
+          operations: [write({ ...remove, stageId: "missing" })],
+        }),
+      );
+      if (rejected) {
+        assert.deepEqual(rejected.result, { code: "NOT_FOUND", index: 0 });
+        metadataReads(rejected.io, ["a"]);
+        assert.deepEqual(rejected.io.bindings, []);
+        assert.deepEqual(rejected.io.inspections, []);
+        assert.equal(rejected.io.commits, 0);
+      }
+    }
+    const trimmed = await compareCase(
+      `structural completion/${complete}`,
+      f,
+      () => f.core.batch({ ...auth, operations: [write(remove), read(query)] }),
+    );
+    const task = await f.core.query(query);
+    assert.equal(task.status, complete ? "completed" : "active");
+    assert.deepEqual(
+      task.stages.map((s) => s.id),
+      complete ? ["s"] : ["s", "extra"],
+    );
+    assert.deepEqual(task.stages[0], ready.stages[0]);
+    if (trimmed) {
+      assert.deepEqual(trimmed.result, [task]);
+      metadataReads(trimmed.io, complete ? ["a", "d"] : ["a"]);
+      assert.deepEqual(
+        trimmed.io.bindings.flatMap((b) => b.paths),
+        [`${squad}/squad.json`, taskFile("a")],
+      );
+    }
+  }
+});
+
+await test("partial expansion still validates history against the original manifest", async () => {
+  for (const defect of ["future revision", "dangling reference"] as const) {
+    const f = await tasks(["a", "d"]);
+    const { base64 } = await f.core.query({
+      type: "read",
+      path: "tasks/d/task.json",
+    });
+    const raw = JSON.parse(Buffer.from(base64, "base64").toString()) as Record<
+      string,
+      unknown
+    >;
+    const { rev } = await f.core.query(get);
+    if (defect === "future revision") raw.updatedAtRev = rev + 1;
+    else {
+      raw.status = "closed";
+      raw.closure = {
+        atRev: rev,
+        reason: "historical",
+        resolution: { kind: "duplicate-to", refTaskId: "x" },
+      };
+      raw.rev = rev - 1;
+    }
+    f.seed("tasks/d/task.json", raw);
+    const before = f.contents();
+    const io = measure(f);
+    await assert.rejects(
+      f.core.batch({
+        ...auth,
+        operations: [
+          write({ ...create, taskId: "x" }),
+          read({ type: "task.list" }),
+        ],
+      }),
+      { code: "CORRUPT_STATE", index: 1 },
+    );
+    assert.equal(io().commits, 0);
+    assert.deepEqual(f.contents(), before);
+    const local = measure(f);
+    await f.core.apply({ ...auth, action: title });
+    metadataReads(local(), ["a"]);
+    // Restore the original revision so the point read still observes the bad record.
+    f.seed("squad.json", { ...initial, rev, tasks: ["a", "d"] });
+    await assert.rejects(f.core.query({ type: "task.get", taskId: "d" }), {
+      code: "CORRUPT_STATE",
+    });
+  }
+});
+
+await test("partial expansion detects original duplicate submissions after stage removal", async () => {
+  for (const duplicate of [true, false]) {
+    const f = await tasks(
+      ["a", "b", "d"],
+      [
+        { ...insert, stageId: "later" },
+        { type: "task.activate", taskId: "a" },
+        { type: "task.activate", taskId: "b" },
+      ],
+    );
+    const id = await submit(f, "a");
+    const otherId = await submit(f, "b");
+    assert.notEqual(id, otherId);
+    if (duplicate) {
+      const { base64 } = await f.core.query({
+        type: "read",
+        path: "tasks/b/task.json",
+      });
+      const raw = JSON.parse(Buffer.from(base64, "base64").toString()) as {
+        stages: { submissions: { id: number; artifactPath: string }[] }[];
+      };
+      const sub = raw.stages[0]!.submissions[0]!;
+      sub.id = id;
+      sub.artifactPath = `tasks/b/stages/s/sub-${id}`;
+      f.directory(sub.artifactPath);
+      f.seed("tasks/b/task.json", raw);
+    }
+    for (const taskId of ["a", "b"])
+      assert.equal(
+        (await f.core.query({ type: "task.get", taskId })).id,
+        taskId,
+      );
+    if (duplicate)
+      await assert.rejects(f.core.query({ type: "task.list" }), {
+        code: "CORRUPT_STATE",
+      });
+    const before = f.contents();
+    const measured = measure(f);
+    const run = () =>
+      f.core.batch({
+        ...auth,
+        operations: [
+          write({ type: "task.stage.remove", ...stage }),
+          read({ type: "task.list" }),
+        ],
+      });
+    if (duplicate) {
+      await assert.rejects(run(), { code: "CORRUPT_STATE", index: 1 });
+      assert.equal(measured().commits, 0);
+      assert.deepEqual(measured().bindings, []);
+      assert.deepEqual(
+        measured().downloads.map(({ path }) => path),
+        [`${squad}/squad.json`, taskFile("a"), taskFile("b")],
+      );
+      assert.deepEqual(measured().inspections, []);
+      assert.deepEqual(f.contents(), before);
+    } else {
+      const answers = await run();
+      const io = measured();
+      const all = await f.core.query({ type: "task.list" });
+      assert.deepEqual(answers, [all]);
+      assert.deepEqual(
+        all[0]?.stages.map((s) => s.id),
+        ["later"],
+      );
+      metadataReads(io, ["a", "b", "d"]);
+      assert.equal(io.bindings.length, 1);
+    }
+  }
+});
+
+for (const defect of ["cycle", "wrong ID", "invalid UTF-8"] as const) {
+  await test(`local IO: rejects historical dependency ${defect}`, async () => {
+    const f = await tasks(["a", "b", "d"], [ledger("a", "b")]);
+    const path = "tasks/b/task.json";
+    const { base64 } = await f.core.query({ type: "read", path });
+    const raw = JSON.parse(Buffer.from(base64, "base64").toString()) as {
+      id: string;
+      stages: { gates: unknown[] }[];
+    };
+    if (defect === "cycle") {
+      const edge = ledger("b", "a");
+      assert(edge.type === "task.stage.gate.add");
+      raw.stages[0]!.gates.push(edge.gate);
+    }
+    if (defect === "wrong ID") raw.id = "d";
+    f.seed(path, defect === "invalid UTF-8" ? Uint8Array.of(0xff) : raw);
+    const sample = await compareCase(`historical dependency ${defect}`, f, () =>
+      f.core.batch({ ...auth, operations: [write(title)] }),
+    );
+    if (!sample) return;
+    assert.deepEqual(sample.result, { code: "CORRUPT_STATE", index: 0 });
+    metadataReads(sample.io, ["a", "b"]);
+    assert.deepEqual(sample.io.inspections, []);
+    assert.deepEqual(sample.io.bindings, []);
+    assert.equal(sample.io.commits, 0);
+  });
+}
+
+for (const [object, defect] of [
+  ["contract", "missing"],
+  ["contract", "replaced"],
+  ["check bundle", "missing"],
+  ["check bundle", "replaced"],
+  ["artifact", "replaced"],
+] as const) {
+  await test(`local IO: ${object} ${defect} rejects frozen verification`, async () => {
+    const bundlePath = "assets/contract";
+    const f = await tasks(
+      ["a", "d"],
+      [
+        { type: "task.activate", taskId: "a" },
+        {
+          type: "task.stage.gate.add",
+          ...stage,
+          gate: {
+            kind: "check",
+            id: "ci",
+            bundlePath,
+            bundleDigest: digest,
+            params: {},
+          },
+        },
+        {
+          type: "task.stage.gate.add",
+          ...stage,
+          gate: { kind: "review", id: "review", reviewer: "user" },
+        },
+      ],
+    );
+    const submissionId = await submit(f, "a");
+    const contractPath = "assets/a";
+    const artifactPath = `tasks/a/stages/s/sub-${submissionId}`;
+    const path =
+      object === "contract"
+        ? contractPath
+        : object === "check bundle"
+          ? bundlePath
+          : artifactPath;
+    if (defect === "missing") assert.equal(f.unlink(path), true);
+    else f.link(path, "breplaced");
+    const check = object === "check bundle";
+    const sample = await compareCase(`frozen ${object}/${defect}`, f, () =>
+      check
+        ? f.core.apply({
+            ...auth,
+            actor: { kind: "check" },
+            action: {
+              type: "task.stage.submission.check",
+              ...stage,
+              submissionId,
+              gateId: "ci",
+              decision: "pass",
+            },
+          })
+        : f.core.batch({
+            ...auth,
+            operations: [
+              write(title),
+              read({ type: "task.get", taskId: "a" }),
+              write({
+                type: "task.stage.submission.review",
+                ...stage,
+                submissionId,
+                gateId: "review",
+                decision: "approve",
+                via: "user-proxy",
+                confirmation: "confirmed",
+              }),
+            ],
+          }),
+    );
+    if (!sample) return;
+    assert.deepEqual(sample.result, {
+      code: "CORRUPT_STATE",
+      index: check ? undefined : 2,
+    });
+    metadataReads(sample.io, ["a"]);
+    const inspected = [contractPath, artifactPath, bundlePath];
+    assert.deepEqual(
+      sample.io.inspections.map((t) => t.path),
+      inspected
+        .slice(0, inspected.indexOf(path) + 1)
+        .map((p) => `${squad}/${p}`),
+    );
+    assert.deepEqual(sample.io.bindings, []);
+    assert.equal(sample.io.commits, 0);
+  });
+}
+
+await test("terminal trial validates unrelated history before making any binding", async () => {
+  const f = await tasks(["a", "d"], [{ type: "task.activate", taskId: "a" }]);
+  const { rev } = await f.core.query(get);
+  const target = await f.core.query({ type: "task.get", taskId: "a" });
+  const artifactPath = `tasks/a/stages/s/sub-${rev + 2}`;
+  f.directory(artifactPath);
+  f.seed("tasks/d/task.json", "{");
+  const before = f.contents();
+  const measured = measure(f);
+  await assert.rejects(
+    f.core.batch({
+      ...worker,
+      operations: [
+        write(title),
+        write({
+          type: "task.stage.submission.propose",
+          ...stage,
+          expectedTaskRev: target.rev,
+          artifactPath,
+          artifactDigest: digest,
+          summary: "evidence",
+        }),
+      ],
+    }),
+    { code: "CORRUPT_STATE", index: 1 },
+  );
+  const io = measured();
+  metadataReads(io, ["a", "d"]);
+  assert.equal(io.commits, 0);
+  assert.deepEqual(io.inspections, []);
+  assert.deepEqual(f.contents(), before);
+});
+
+await test("local writes classify squad, stage structure, and task lifecycle actions", async () => {
+  const f = await tasks(["a", "d", "x"], [ledger("a", "d")]);
+  const apply = async (
+    action: Action,
+    identity: typeof auth | typeof worker = auth,
+  ) => {
+    const measured = measure(f);
+    await f.core.apply({ ...identity, action });
+    const io = measured();
+    metadataReads(io, "taskId" in action ? ["a", "d"] : []);
+    assert.equal(io.commits, 1);
+    const frozen =
+      "contractPath" in action
+        ? action.contractPath
+        : "gate" in action && action.gate.kind === "check"
+          ? action.gate.bundlePath
+          : undefined;
+    assert.deepEqual(
+      io.inspections.map((t) => t.path),
+      frozen ? [`${squad}/${frozen}`] : [],
+    );
+  };
+  const bulletinId = `bul-${(await f.core.query(get)).rev + 3}`;
+  for (const action of [
+    { type: "squad.setName", name: "new squad" },
+    { type: "squad.setDescription", description: "detail" },
+    { type: "bulletin.post", text: "notice" },
+    { type: "bulletin.remove", bulletinId },
+    { type: "task.setDescription", taskId: "a", description: "detail" },
+    { type: "task.setWorkspace", taskId: "a", workspace: "opaque" },
+    { type: "task.directive.post", taskId: "a", text: "do this" },
+    { ...insert, stageId: "later" },
+    {
+      type: "task.stage.setContract",
+      ...stage,
+      contractPath: "assets/contract",
+      contractDigest: digest,
+    },
+    { type: "task.stage.setProposer", ...stage, proposer: "qa" },
+    { type: "task.stage.reopen", ...stage, reason: "rework" },
+    {
+      type: "task.stage.gate.add",
+      ...stage,
+      gate: { kind: "review", id: "qa", reviewer: "qa" },
+    },
+    {
+      type: "task.stage.gate.add",
+      ...stage,
+      gate: {
+        kind: "check",
+        id: "ci",
+        bundlePath: "assets/contract",
+        bundleDigest: digest,
+        params: {},
+      },
+    },
+    { type: "task.activate", taskId: "a" },
+    { type: "task.stage.remove", taskId: "a", stageId: "later" },
+    { type: "task.stage.gate.remove", ...stage, gateId: "qa" },
+  ] satisfies Action[])
+    await apply(action);
+  const task = await f.core.query({ type: "task.get", taskId: "a" });
+  await apply(
+    {
+      type: "task.raiseAndon",
+      ...stage,
+      expectedTaskRev: task.rev,
+      reason: "hold",
+    },
+    worker,
+  );
+  await apply({
+    type: "task.resolveAndon",
+    taskId: "a",
+    expectedAndonRev: (await f.core.query(get)).rev,
+    reason: "resolved",
+  });
+  await apply({ type: "task.deactivate", taskId: "a", reason: "pause" });
+  assert.equal(
+    (await f.core.query({ type: "task.get", taskId: "a" })).status,
+    "backlog",
+  );
+});
+
+for (const kind of ["review", "check"] as const) {
+  await test(`negative ${kind} only reads its own task and frozen evidence`, async () => {
+    const f = await tasks(
+      ["a", "d"],
+      [
+        { type: "task.activate", taskId: "a" },
+        {
+          type: "task.stage.gate.add",
+          ...stage,
+          gate:
+            kind === "review"
+              ? { kind, id: "qa", reviewer: "dev" }
+              : {
+                  kind,
+                  id: "qa",
+                  bundlePath: "assets/contract",
+                  bundleDigest: digest,
+                  params: {},
+                },
+        },
+      ],
+    );
+    const submissionId = await submit(f, "a");
+    const measured = measure(f);
+    await f.core.apply(
+      kind === "review"
+        ? {
+            ...worker,
+            action: {
+              type: "task.stage.submission.review",
+              ...stage,
+              gateId: "qa",
+              submissionId,
+              decision: "reject",
+              via: "role",
+              reason: "not yet",
+            },
+          }
+        : {
+            ...auth,
+            actor: { kind: "check" },
+            action: {
+              type: "task.stage.submission.check",
+              ...stage,
+              gateId: "qa",
+              submissionId,
+              decision: "fail",
+              reason: "not yet",
+            },
+          },
+    );
+    const io = measured();
+    metadataReads(io, ["a"]);
+    assert.deepEqual(
+      io.inspections.map((t) => t.path),
+      [
+        `${squad}/assets/a`,
+        `${squad}/tasks/a/stages/s/sub-${submissionId}`,
+        ...(kind === "check" ? [`${squad}/assets/contract`] : []),
+      ],
+    );
+    assert.equal(
+      (
+        await f.core.query({
+          type: "task.stage.submission.get",
+          ...stage,
+          submissionId,
+        })
+      ).status,
+      "failed",
+    );
+  });
 }
 
 await test("Runtime tags and extension files remain L1-only and untouched by Core commits", async () => {
@@ -1054,12 +1983,18 @@ await test("check requires its actor and exact frozen inputs", async () => {
   await assert.rejects(core.apply(check), { code: "CORRUPT_STATE" });
 });
 await test("removing the last pending gate preserves a successful check", async () => {
-  const { core, action } = await proposed();
+  const f = await proposed();
+  const { core, action } = f;
+  await core.apply({ ...auth, action: { ...create, taskId: "d" } });
+  const checkIO = measure(f);
   await core.apply({ ...auth, actor: { kind: "check" }, action });
+  metadataReads(checkIO(), ["a"]);
+  const removalIO = measure(f);
   await core.apply({
     ...auth,
     action: { type: "task.stage.gate.remove", ...stage, gateId: "review" },
   });
+  metadataReads(removalIO(), ["a", "d"]);
   const task = await core.query({ type: "task.get", taskId: "a" });
   matchesSchema("Task", task);
   assert.equal(task.status, "completed");
