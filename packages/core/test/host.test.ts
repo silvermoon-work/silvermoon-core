@@ -172,6 +172,86 @@ function fixture(meta: Squad = initial) {
   return { core, calls, tree, seed, host };
 }
 
+await test("Runtime tags and extension files remain L1-only and untouched by Core commits", async () => {
+  const { core, seed, calls } = fixture();
+  seed("tags/release.json", "external");
+  seed("other/file", "extension");
+  const before = await core.query({ type: "stat", path: "tags/release.json" });
+  for (const query of [
+    { type: "tag.get", tagId: "x" },
+    { type: "tag.list" },
+    { type: "task.list", tagId: "x" },
+  ])
+    await assert.rejects(core.query(query as Query), {
+      code: "INVALID_ARGUMENT",
+    });
+  for (const action of [
+    { type: "tag.create", tagId: "x" },
+    { type: "tag.setDescription", tagId: "x", description: "" },
+    { type: "tag.attach", taskId: "a", tagId: "x" },
+    { type: "tag.detach", taskId: "a", tagId: "x" },
+    { type: "tag.remove", tagId: "x" },
+  ])
+    await assert.rejects(core.apply({ ...auth, action } as Apply), {
+      code: "INVALID_ARGUMENT",
+    });
+  await core.apply({ ...auth, action: create });
+  assert.deepEqual(
+    await core.query({ type: "stat", path: "tags/release.json" }),
+    before,
+  );
+  for (const [path, value] of [
+    ["tags/release.json", "external"],
+    ["other/file", "extension"],
+  ] as const)
+    assert.deepEqual(await core.query({ type: "read", path }), {
+      base64: Buffer.from(value).toString("base64"),
+    });
+  const { base64 } = await core.query({ type: "read", path: "squad.json" });
+  assert(
+    !Object.hasOwn(
+      JSON.parse(Buffer.from(base64, "base64").toString()) as object,
+      "tags",
+    ),
+  );
+  seed("squad.json", { ...initial, tags: [] });
+  await assert.rejects(core.query(get), { code: "CORRUPT_STATE" });
+  assert.equal(calls.commits, 1);
+});
+await test("opaque workspace roundtrips, remains Assistant-only and invalidates active proposals", async () => {
+  const { core } = await proposed();
+  const query = { type: "task.get", taskId: "a" } as const;
+  assert.equal((await core.query(query)).workspace, "");
+  const key = { type: "task.setWorkspace", taskId: "a" } as const;
+  const workspace = "  D:\\foo/../repo?x#分支\n  ";
+  const action = { ...key, workspace };
+  await assert.rejects(core.apply({ ...worker, action }), {
+    code: "FORBIDDEN",
+  });
+  for (const fields of [
+    {},
+    { mode: "none" },
+    { mode: "dir", path: "abc" },
+    { workspace: { mode: "none" } },
+    { workspace, baseRef: "main" },
+    { workspace: null },
+  ])
+    await assert.rejects(
+      core.apply({ ...auth, action: { ...key, ...fields } } as Apply),
+      { code: "INVALID_ARGUMENT" },
+    );
+  await core.apply({ ...auth, action });
+  const task = await core.query(query);
+  matchesSchema("Task", task);
+  assert.equal(task.workspace, workspace);
+  assert.equal(task.rev, 8);
+  assert.equal(task.updatedAtRev, 8);
+  assert.equal(task.stages[0]?.activeSubmissionId, null);
+  assert.equal(task.stages[0]?.submissions[0]?.status, "superseded");
+  await core.apply({ ...auth, action: { ...key, workspace: "" } });
+  assert.equal((await core.query(query)).workspace, "");
+});
+
 await test("public collection queries and changed file CIDs reflect their own step", async () => {
   const { core, calls, host } = fixture();
   const results = await core.batch({

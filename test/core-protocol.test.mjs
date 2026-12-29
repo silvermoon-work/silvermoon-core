@@ -11,6 +11,24 @@ function valid(name, value) {
   return ajv.validate(`${schema.$id}#/definitions/${name}`, value);
 }
 
+test("工作区是不透明字符串；不接受旧工作区或标签协议", () => {
+  const action = { type: "task.setWorkspace", taskId: "a" };
+  for (const workspace of ["", "   ", "  D:\\repo/../x#分支\n"])
+    assert.ok(valid("Action", { ...action, workspace }));
+  for (const fields of [
+    {},
+    { mode: "none" },
+    { workspace: { mode: "dir", path: "abc" } },
+    { workspace: "", baseRef: "main" },
+    { workspace: null },
+  ])
+    assert.ok(!valid("Action", { ...action, ...fields }));
+  assert.ok(!("Tag" in schema.definitions));
+  assert.ok(!valid("Action", { type: "tag.create", tagId: "x" }));
+  assert.ok(!valid("Query", { type: "tag.list" }));
+  assert.ok(!valid("Query", { type: "task.list", tagId: "x" }));
+});
+
 test("发布的协议和测试向量使用同一组方法、客体与结果定义", () => {
   assert.deepEqual(schema, generated);
   for (const vector of vectors) {
