@@ -90,6 +90,8 @@ type Manifest = Squad & {
   bulletins?: State["bulletins"];
 };
 const taskPath = (id: string) => `tasks/${id}/task.json`;
+const ledgerAncestor = (path: string) => /^tasks(?:\/[^/]+)?$/.test(path);
+const mutableInput = "Frozen input cannot reference a ledger ancestor";
 const encode = (object: unknown) =>
   new TextEncoder().encode(writeJson(object as Json));
 function base64(bytes: Uint8Array) {
@@ -305,6 +307,7 @@ export class Overlay {
     };
   }
   private async frozen(path: string, digest: string) {
+    demand(!ledgerAncestor(path), "CORRUPT_STATE", mutableInput);
     const stat = await this.base(path);
     demand(stat, "CORRUPT_STATE", "Missing frozen content");
     demand(stat.cid === digest, "CORRUPT_STATE", "Frozen content changed");
@@ -347,6 +350,7 @@ export class Overlay {
             : null;
     if (!ref) return;
     const [path, digest] = ref;
+    demand(!ledgerAncestor(path), "INVALID_ARGUMENT", mutableInput);
     const stat = await this.base(path);
     demand(stat, "NOT_FOUND");
     demand(

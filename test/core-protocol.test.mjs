@@ -78,6 +78,53 @@ test("write receipts require a candidate and reject the previous ABI shapes", ()
   );
 });
 
+test("contracts and check bundles cannot reference ledger ancestors", () => {
+  const digest = "baa";
+  for (const path of ["tasks", "tasks/42", "tasks/43/stages/dev/contract"]) {
+    const allowed = path === "tasks/43/stages/dev/contract";
+    const target = { taskId: "42", stageId: "dev" };
+    const contract = { ...target, contractPath: path, contractDigest: digest };
+    assert.equal(
+      valid("Action", {
+        type: "task.stage.insert",
+        ...contract,
+        proposer: "dev",
+      }),
+      allowed,
+    );
+    assert.equal(
+      valid("Action", { type: "task.stage.setContract", ...contract }),
+      allowed,
+    );
+    assert.equal(
+      valid("Action", {
+        type: "task.stage.gate.add",
+        ...target,
+        gate: {
+          id: "check",
+          kind: "check",
+          bundlePath: path,
+          bundleDigest: digest,
+          params: {},
+        },
+      }),
+      allowed,
+    );
+    assert.ok(valid("Query", { type: "stat", path }));
+  }
+  assert.ok(
+    valid("Action", {
+      type: "task.stage.submission.propose",
+      taskId: "42",
+      stageId: "dev",
+      artifactPath: "tasks/42/stages/dev/sub-5",
+      artifactDigest: digest,
+      expectedTaskRev: 4,
+      summary: "evidence",
+    }),
+  );
+});
+
 test("写请求必须共享主体和世代，纯读批次不接受写信封", () => {
   const read = { kind: "query", query: { type: "task.list" } };
   const write = {

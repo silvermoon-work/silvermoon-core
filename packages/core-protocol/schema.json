@@ -42,6 +42,12 @@
         }
       ]
     },
+    "FrozenInputPath": {
+      "allOf": [
+        { "$ref": "#/definitions/AssetPath" },
+        { "not": { "pattern": "^tasks(?:/[^/]+)?$" } }
+      ]
+    },
     "Actor": {
       "oneOf": [
         {
@@ -565,7 +571,7 @@
             "taskId": { "$ref": "#/definitions/Id" },
             "stageId": { "$ref": "#/definitions/Id" },
             "proposer": { "$ref": "#/definitions/Id" },
-            "contractPath": { "$ref": "#/definitions/AssetPath" },
+            "contractPath": { "$ref": "#/definitions/FrozenInputPath" },
             "contractDigest": { "$ref": "#/definitions/Digest" },
             "position": {
               "oneOf": [
@@ -613,7 +619,7 @@
             "type": { "const": "task.stage.setContract" },
             "taskId": { "$ref": "#/definitions/Id" },
             "stageId": { "$ref": "#/definitions/Id" },
-            "contractPath": { "$ref": "#/definitions/AssetPath" },
+            "contractPath": { "$ref": "#/definitions/FrozenInputPath" },
             "contractDigest": { "$ref": "#/definitions/Digest" }
           },
           "required": [
@@ -653,7 +659,56 @@
             "type": { "const": "task.stage.gate.add" },
             "taskId": { "$ref": "#/definitions/Id" },
             "stageId": { "$ref": "#/definitions/Id" },
-            "gate": { "$ref": "#/definitions/Gate" }
+            "gate": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": { "$ref": "#/definitions/Id" },
+                    "kind": { "enum": ["review"] },
+                    "reviewer": { "$ref": "#/definitions/Id" },
+                    "instructions": { "type": "string", "pattern": "\\S" }
+                  },
+                  "required": ["id", "kind", "reviewer"]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": { "$ref": "#/definitions/Id" },
+                    "kind": { "enum": ["check"] },
+                    "bundlePath": { "$ref": "#/definitions/FrozenInputPath" },
+                    "bundleDigest": { "$ref": "#/definitions/Digest" },
+                    "params": {}
+                  },
+                  "required": [
+                    "id",
+                    "kind",
+                    "bundlePath",
+                    "bundleDigest",
+                    "params"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": { "$ref": "#/definitions/Id" },
+                    "kind": { "enum": ["ledger"] },
+                    "op": { "enum": ["task-terminal"] },
+                    "taskId": { "$ref": "#/definitions/Id" },
+                    "acceptedStatuses": {
+                      "type": "array",
+                      "items": { "enum": ["completed", "closed"] },
+                      "minItems": 1,
+                      "uniqueItems": true
+                    }
+                  },
+                  "required": ["id", "kind", "op", "taskId", "acceptedStatuses"]
+                }
+              ]
+            }
           },
           "required": ["type", "taskId", "stageId", "gate"]
         },

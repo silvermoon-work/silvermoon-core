@@ -208,6 +208,7 @@ function fixture(meta: Squad = initial) {
 }
 
 const taskFile = (id: string) => `/tasks/${id}/task.json`;
+const title = { type: "task.setTitle", taskId: "a", title: "new" } as const;
 
 await test("uses the injected root and returns its commit receipt, not a later HEAD", async () => {
   const { host: fixtureRoot, calls } = fixture();
@@ -262,18 +263,138 @@ await test("uses the injected root and returns its commit receipt, not a later H
   );
 });
 
-await test("resource references inspect the pinned tree, not synthetic batch directories", async () => {
+await test("rejects freezing a ledger ancestor even when absent from the pinned tree", async () => {
   const { core, calls } = fixture();
   await assert.rejects(
     core.batch({
       ...auth,
       operations: [write(create), write({ ...insert, contractPath: "tasks" })],
     }),
-    { code: "NOT_FOUND", index: 1 },
+    { code: "INVALID_ARGUMENT", index: 1 },
   );
-  assert.deepEqual(calls.inspections.at(-1), { path: "/tasks", root: "ba" });
   assert.equal(calls.commits, 0);
   assert.equal(calls.uploads, 0);
+});
+
+await test("rejects freezing existing ledger ancestors before committing any batch writes", async () => {
+  const createB = { ...create, taskId: "b" };
+  for (const [path, resource, first, last] of [
+    ["tasks", { ...insert, contractPath: "tasks" }, [write(create)], []],
+    [
+      "tasks/b",
+      {
+        type: "task.stage.setContract",
+        ...stage,
+        contractPath: "tasks/b",
+        contractDigest: digest,
+      },
+      [],
+      [write(createB)],
+    ],
+    [
+      "tasks/b",
+      {
+        type: "task.stage.gate.add",
+        ...stage,
+        gate: {
+          kind: "check",
+          id: "check",
+          bundlePath: "tasks/b",
+          bundleDigest: digest,
+          params: {},
+        },
+      },
+      [],
+      [write(createB)],
+    ],
+  ] as const) {
+    const f = first.length ? fixture() : await tasks(["a"]);
+    f.directory(path);
+    const before = f.contents();
+    const head = await f.host.content.snapshot();
+    const measured = measure(f);
+    await assert.rejects(
+      f.core.batch({
+        ...auth,
+        operations: [
+          read(get),
+          ...first,
+          write(resource),
+          ...last,
+          read({ type: "task.stage.get", ...stage }),
+        ],
+      }),
+      { code: "INVALID_ARGUMENT", index: 1 + first.length },
+    );
+    assert.equal(measured().commits, 0);
+    assert.equal(measured().uploads, 0);
+    assert.deepEqual(await f.host.content.snapshot(), head);
+    assert.deepEqual(f.contents(), before);
+  }
+});
+
+await test("freezes an independent subtree under a task directory while updating the ledger", async () => {
+  const f = await tasks(["a"]);
+  const path = "tasks/a/stages/s/inputs";
+  f.directory(path);
+  const head = await f.host.content.snapshot();
+  const measured = measure(f);
+  const { candidateCid, answers } = await f.core.batch({
+    ...auth,
+    operations: [
+      write({
+        type: "task.stage.setContract",
+        ...stage,
+        contractPath: path,
+        contractDigest: digest,
+      }),
+      write({
+        type: "task.stage.gate.add",
+        ...stage,
+        gate: {
+          kind: "check",
+          id: "check",
+          bundlePath: path,
+          bundleDigest: digest,
+          params: {},
+        },
+      }),
+      read({ type: "stat", path }),
+    ],
+  });
+  assert.notEqual(candidateCid, head.headCid);
+  assert.deepEqual(answers, [{ kind: "directory", cid: digest }]);
+  assert.deepEqual(
+    measured().inspections,
+    Array.from({ length: 3 }, () => ({
+      path: `/${path}`,
+      root: head.headCid,
+    })),
+  );
+  assert.equal(measured().commits, 1);
+});
+
+await test("rejects a matching but unsafe historical contract when proposing", async () => {
+  const f = await tasks(["a"], [{ type: "task.activate", taskId: "a" }]);
+  const { base64 } = await f.core.query({
+    type: "read",
+    path: "tasks/a/task.json",
+  });
+  const record = JSON.parse(
+    Buffer.from(base64, "base64").toString("utf8"),
+  ) as Task;
+  f.seed("tasks/a/task.json", {
+    ...record,
+    stages: record.stages.map((s) => ({ ...s, contractPath: "tasks/a" })),
+  });
+  f.directory("tasks/a");
+  const { action } = await prepareSubmission(f, "a");
+  const measured = measure(f);
+  await assert.rejects(f.core.apply({ ...worker, action }), {
+    code: "CORRUPT_STATE",
+    message: "Frozen input cannot reference a ledger ancestor",
+  });
+  assert.equal(measured().commits, 0);
 });
 
 await test("reports explicit temporary root rejections and never retries invalid receipts", async () => {
@@ -320,7 +441,6 @@ await test("reports explicit temporary root rejections and never retries invalid
   }
 });
 
-const title = { type: "task.setTitle", taskId: "a", title: "new" } as const;
 const priority = {
   type: "task.setPriority",
   taskId: "a",

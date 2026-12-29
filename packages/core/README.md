@@ -71,6 +71,9 @@ async function example(root: RootClient) {
   仅上传、只提供 CID 或只存在于正式根或另一临时根均不可见。提交目录必须为
   `tasks/<taskId>/stages/<stageId>/sub-<本步版本>`，不带末尾斜杠。Core 在固定根对引用执行
   `content.inspect`，比较实际 CID，再用同一头提交。提案和签收复核契约，签收还复核交付物和相关检查包。
+  契约和检查包不能指向 `tasks` 或
+  `tasks/<id>`：账本写入可改变这些目录的 CID，即使目录已存在于固定根也不例外。
+  应绑定到独立子路径；该限制不影响 L1 读取或约定路径下的交付物。
   **Worker 不预测 `nextRev`**，只向可信调用层交付内容和任务锁。协议的 `propose`
   要求显式 `artifactPath`，因此调用层须按所见 `squad.rev + 本批此前写入数 + 1`
   准备目录，不能用 `task.rev`

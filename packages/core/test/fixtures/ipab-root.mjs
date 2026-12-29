@@ -168,6 +168,21 @@ for (const hamt of [false, true]) {
               contractPath: "input/contract",
               contractDigest: contract,
             });
+            const contractDigest = await cidAt(draft.client, "/tasks", t);
+            await assert.rejects(
+              core.batch({
+                ...identity,
+                operations: [
+                  { kind: "query", query: { type: "stat", path: "tasks" } },
+                  {
+                    kind: "apply",
+                    action: { ...apply, contractPath: "tasks", contractDigest },
+                  },
+                ],
+              }),
+              { code: "INVALID_ARGUMENT", index: 1 },
+            );
+            assert.equal((await draft.client.content.snapshot()).headCid, t);
             await assert.rejects(
               new SilvermoonCore({ root: sibling.client }).apply({
                 ...identity,

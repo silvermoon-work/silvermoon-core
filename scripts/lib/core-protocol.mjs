@@ -26,6 +26,8 @@ const path = ref("AssetPath");
 const task = { taskId: id };
 const stage = { ...task, stageId: id };
 const contract = { contractPath: path, contractDigest: digest };
+const frozenPath = ref("FrozenInputPath");
+const frozenContract = { ...contract, contractPath: frozenPath };
 const signature = { ...stage, submissionId: positive, gateId: id };
 const priority = values("urgent", "high", "normal", "low");
 const terminal = values("completed", "closed");
@@ -53,6 +55,27 @@ const reviews = [
   ]),
 );
 const checks = decisions("pass", "fail");
+const gate = (bundlePath) =>
+  union(
+    object(
+      { id, kind: values("review"), reviewer: id },
+      { instructions: text },
+    ),
+    object({
+      id,
+      kind: values("check"),
+      bundlePath,
+      bundleDigest: digest,
+      params: {},
+    }),
+    object({
+      id,
+      kind: values("ledger"),
+      op: values("task-terminal"),
+      ...task,
+      acceptedStatuses: { ...array(terminal), minItems: 1, uniqueItems: true },
+    }),
+  );
 const action = union(
   variant("squad.setName", { name: text }),
   variant("squad.setDescription", { description: string }),
@@ -75,14 +98,14 @@ const action = union(
   variant("task.directive.post", { ...task, text }),
   variant(
     "task.stage.insert",
-    { ...stage, proposer: id, ...contract },
+    { ...stage, proposer: id, ...frozenContract },
     { position },
   ),
   variant("task.stage.remove", stage),
-  variant("task.stage.setContract", { ...stage, ...contract }),
+  variant("task.stage.setContract", { ...stage, ...frozenContract }),
   variant("task.stage.setProposer", { ...stage, proposer: id }),
   variant("task.stage.reopen", { ...stage, reason: text }),
-  variant("task.stage.gate.add", { ...stage, gate: ref("Gate") }),
+  variant("task.stage.gate.add", { ...stage, gate: gate(frozenPath) }),
   variant("task.stage.gate.remove", { ...stage, gateId: id }),
   variant("task.stage.submission.propose", {
     ...stage,
@@ -168,30 +191,14 @@ const defs = {
       },
     ],
   },
+  FrozenInputPath: {
+    allOf: [path, { not: { pattern: "^tasks(?:/[^/]+)?$" } }],
+  },
   Actor: union(
     object({ kind: values("assistant", "check", "runner") }),
     object({ kind: values("worker"), role: id }),
   ),
-  Gate: union(
-    object(
-      { id, kind: values("review"), reviewer: id },
-      { instructions: text },
-    ),
-    object({
-      id,
-      kind: values("check"),
-      bundlePath: path,
-      bundleDigest: digest,
-      params: {},
-    }),
-    object({
-      id,
-      kind: values("ledger"),
-      op: values("task-terminal"),
-      ...task,
-      acceptedStatuses: { ...array(terminal), minItems: 1, uniqueItems: true },
-    }),
-  ),
+  Gate: gate(path),
   Squad: object({ generation, rev, name: text, description: string }),
   Bulletin: object({ id: ref("BulletinId"), text, atRev: positive }),
   Directive: object({ id: ref("DirectiveId"), text, atRev: positive }),

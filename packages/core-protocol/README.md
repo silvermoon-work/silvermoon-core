@@ -55,6 +55,11 @@ JSON；拒绝重复键、未知协议字段、非有限数值和超出安全范�
 输入资源需在调用前绑定到同一临时根的对应路径；只上传或绑定到其他根不算可见。
 Runtime 负责候选的租约和正式路径的条件发布。旧的 `apply: null`
 和含写批的答案数组不再是有效写回执。
+新冻结的 `contractPath`、检查包 `bundlePath` 使用 `FrozenInputPath`：拒绝
+`tasks` 和 `tasks/<id>` 这两个账本文件的祖先层级，
+即使它们已存在于固定根，也不能冻结会被账本写入改变的 CID。此限制不影响 L1 原始读取或
+`tasks/<id>/stages/<stageId>/sub-<rev>`
+交付物。历史上的不安全引用在提案或签收复核时返回 `CORRUPT_STATE`。
 
 ## 查询面
 
