@@ -1068,6 +1068,67 @@ await test("removing the last pending gate preserves a successful check", async 
   });
 });
 
+for (const type of ["task.raiseAndon", "task.resolveAndon"] as const)
+  await test(`public ABI forbids User ${type} without writing`, async () => {
+    const { core, host, calls } = await proposed();
+    const task = { type: "task.get", taskId: stage.taskId } as const;
+    const raise = {
+      type: "task.raiseAndon",
+      ...stage,
+      expectedTaskRev: (await core.query(task)).rev,
+      reason: "pause",
+    } as const;
+    if (type === "task.resolveAndon")
+      await core.apply({ ...worker, action: raise });
+    const before = await core.query(task);
+    const squadBefore = await core.query(get);
+    const { commits, snapshots } = calls;
+    const action =
+      type === "task.raiseAndon"
+        ? raise
+        : {
+            type,
+            taskId: stage.taskId,
+            expectedAndonRev: before.andon!.atRev,
+            reason: "resume",
+          };
+    let authorizations = 0;
+    const authorize = () => {
+      authorizations++;
+      return true;
+    };
+    const entry = new api.SilvermoonCore({ host, squad, authorize });
+    const user = { kind: "user", keyId: "alice" } as const;
+    await assert.rejects(
+      // @ts-expect-error User is not a public actor; exercise untyped callers.
+      entry.apply({ ...auth, actor: user, action }),
+      { code: "FORBIDDEN" },
+    );
+    await assert.rejects(
+      entry.batch({
+        ...auth,
+        // @ts-expect-error User is not a public actor.
+        actor: user,
+        operations: [read(task), write(action)],
+      }),
+      { code: "FORBIDDEN" },
+    );
+    await assert.rejects(
+      entry.batch({
+        ...auth,
+        // @ts-expect-error User is not a public actor.
+        actor: user,
+        operations: [write(action), write(create)],
+      }),
+      { code: "INVALID_ARGUMENT" },
+    );
+    assert.equal(authorizations, 0);
+    assert.equal(calls.snapshots, snapshots);
+    assert.equal(calls.commits, commits);
+    assert.deepEqual(await core.query(task), before);
+    assert.deepEqual(await core.query(get), squadBefore);
+  });
+
 await test("Andon actor, revision, evidence and terminal boundaries", async () => {
   const { core, action: check, calls } = await proposed();
   const query = { type: "task.get", taskId: "a" } as const;
