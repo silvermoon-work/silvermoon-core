@@ -34,7 +34,6 @@ export type Write = M.DeepReadonly<M.Write>;
 export type Batch = M.DeepReadonly<M.Batch>;
 export type State = M.DeepReadonly<M.State>;
 export type Squad = State["squad"];
-export type Tag = State["tags"][number];
 export type Message = M.DeepReadonly<M.Message>;
 export type Task = M.DeepReadonly<M.Task>;
 export type Stage = M.DeepReadonly<M.Stage>;

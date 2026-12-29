@@ -26,6 +26,14 @@ const batch: Batch = {
       action: { type: "task.setTitle", taskId: "example", title: "Example" },
     },
     { kind: "query", query: q },
+    {
+      kind: "apply",
+      action: {
+        type: "task.setWorkspace",
+        taskId: "example",
+        workspace: "  opaque://repo  ",
+      },
+    },
   ],
 };
 async function smoke(): Promise<Answer<typeof q>> {
@@ -93,7 +101,9 @@ async function smoke(): Promise<Answer<typeof q>> {
     !answer ||
     !("title" in answer) ||
     answer.title !== task.title ||
-    answer.rev !== task.rev
+    answer.workspace !== "" ||
+    task.workspace !== "  opaque://repo  " ||
+    answer.rev >= task.rev
   )
     throw new Error("Projection mismatch");
   try {
@@ -106,6 +116,15 @@ async function smoke(): Promise<Answer<typeof q>> {
   return task;
 }
 function readonlyContract(task: Task) {
+  // @ts-expect-error Runtime tags are not protocol queries.
+  const tag: Query = { type: "tag.list" };
+  const legacy: Action = {
+    type: "task.setWorkspace",
+    taskId: "a",
+    // @ts-expect-error Workspace accepts a string, not the former mode union.
+    mode: "none",
+  };
+  void [tag, legacy];
   // @ts-expect-error The public snapshot is deeply readonly.
   task.title = "oops";
 }

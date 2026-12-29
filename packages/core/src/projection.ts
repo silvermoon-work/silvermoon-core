@@ -61,10 +61,6 @@ export function project(state: M.State, q: Query): Answer {
       return find(state.bulletins, q.bulletinId);
     case "bulletin.list":
       return state.bulletins.slice().sort((a, b) => a.atRev - b.atRev);
-    case "tag.get":
-      return find(state.tags, q.tagId);
-    case "tag.list":
-      return state.tags.slice().sort(byId);
     case "task.list":
       return state.tasks.slice().sort(byId).map(task);
     case "task.get":

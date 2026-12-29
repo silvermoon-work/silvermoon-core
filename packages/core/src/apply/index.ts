@@ -27,7 +27,6 @@ export function initial(generation: Uuid): Result<Snapshot> {
       squad: { name: "", description: "", generation, rev: 0 },
       tasks: [],
       bulletins: [],
-      tags: [],
     },
   };
 }

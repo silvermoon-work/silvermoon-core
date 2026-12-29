@@ -7,7 +7,6 @@ export type Action = M.DeepReadonly<
   | (Extract<M.Action, { via: "role" | "user-direct" }> & { via: "role" })
 >;
 export type Squad = Readonly<Omit<M.State["squad"], "rolledBackFrom">>;
-export type Tag = M.DeepReadonly<M.State["tags"][number]>;
 export type Bulletin = Readonly<M.Message>;
 export type Directive = Bulletin;
 export type Gate = M.DeepReadonly<M.Gate>;
@@ -35,7 +34,6 @@ type TargetKey = { taskId: string };
 type StageKey = TargetKey & { stageId: string };
 type Collections = {
   bulletin: [Bulletin, unknown, { bulletinId: string }];
-  tag: [Tag, unknown, { tagId: string }];
   task: [Task, unknown, TargetKey];
   "task.directive": [Directive, TargetKey, { directiveId: string }];
   "task.stage": [Stage, TargetKey, { stageId: string }];

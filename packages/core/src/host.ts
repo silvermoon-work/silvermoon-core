@@ -77,7 +77,6 @@ export function storage(error: unknown): CoreError {
 }
 type Manifest = Squad & {
   tasks?: string[];
-  tags?: State["tags"];
   bulletins?: State["bulletins"];
 };
 const taskPath = (id: string) => `tasks/${id}/task.json`;
@@ -180,20 +179,14 @@ export class Overlay {
       input.manifest,
     );
     demand(r.ok, "CORRUPT_STATE");
-    const { tasks = [], tags = [], bulletins = [], ...squad } = r.value;
+    const { tasks = [], bulletins = [], ...squad } = r.value;
     this.ids = new Set(tasks);
     demand(
       tasks.length === this.ids.size &&
-        validState({ squad, tasks: [], tags: [], bulletins }) &&
-        new Set(tags.map((t) => t.id)).size === tags.length &&
-        tags.every(
-          (t) =>
-            new Set(t.taskIds).size === t.taskIds.length &&
-            t.taskIds.every((id) => this.ids.has(id)),
-        ),
+        validState({ squad, tasks: [], bulletins }),
       "CORRUPT_STATE",
     );
-    this.state = { squad, bulletins, tags, tasks: [] };
+    this.state = { squad, bulletins, tasks: [] };
     return this.state;
   }
   // Load only the requested task and its invariant dependencies for point reads.
@@ -220,14 +213,11 @@ export class Overlay {
       for (const s of t.stages)
         for (const g of s.gates) if (g.kind === "ledger") pending.add(g.taskId);
     }
-    demand(
-      validState({ ...state, tags: id === undefined ? state.tags : [] }),
-      "CORRUPT_STATE",
-    );
+    demand(validState(state), "CORRUPT_STATE");
     return state;
   }
   async prepare(a: Action) {
-    if (a.type.startsWith("task.") || "taskId" in a) return this.load();
+    if ("taskId" in a) return this.load();
     return this.manifest();
   }
   private async frozen(path: string, digest: string) {
@@ -291,11 +281,11 @@ export class Overlay {
       demand(stat.kind === "directory" || stat.kind === "bundle");
   }
   stage(state: State) {
-    const { squad, tags, bulletins, tasks } = state;
+    const { squad, bulletins, tasks } = state;
     for (const task of tasks) this.ids.add(task.id);
     this.stageFile(
       "squad.json",
-      encode({ ...squad, tags, bulletins, tasks: [...this.ids] }),
+      encode({ ...squad, bulletins, tasks: [...this.ids] }),
     );
     for (const task of tasks)
       if (task.updatedAtRev === squad.rev)

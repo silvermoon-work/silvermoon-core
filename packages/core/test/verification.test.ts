@@ -235,19 +235,16 @@ function invariant(s: State) {
     }
   };
   ids(s.tasks);
-  ids(s.tags);
+  assert(!Object.hasOwn(s, "tags"));
   ids(s.bulletins);
   for (const b of s.bulletins) {
     between(b.atRev);
     assert.equal(b.id, `bul-${b.atRev}`);
   }
-  for (const tag of s.tags) {
-    unique(tag.taskIds);
-    for (const id of tag.taskIds) assert(s.tasks.some((t) => t.id === id));
-  }
   const submissions: number[] = [];
   const edges = new Map<string, Set<string>>();
   for (const t of s.tasks) {
+    assert.equal(typeof t.workspace, "string");
     between(t.rev);
     between(t.updatedAtRev);
     assert(t.rev <= t.updatedAtRev);
@@ -364,6 +361,7 @@ function edge(before: State, after: State, a: Action) {
   assert.equal(after.squad.generation, before.squad.generation);
   const owned = a.type.startsWith("task.") && "taskId" in a ? a.taskId : null;
   if (a.type === "task.create") {
+    assert.equal(task(after, a.taskId).workspace, "");
     assert.equal(task(after, a.taskId).rev, rev);
     assert.equal(task(after, a.taskId).updatedAtRev, rev);
   }
@@ -373,6 +371,10 @@ function edge(before: State, after: State, a: Action) {
     if (terminal(t.status) || !a.type.startsWith("task."))
       assert.deepEqual(n, t);
     const direct = owned === t.id;
+    assert.equal(
+      n.workspace,
+      direct && a.type === "task.setWorkspace" ? a.workspace : t.workspace,
+    );
     const negative =
       direct &&
       "decision" in a &&
@@ -823,12 +825,7 @@ function scenarios() {
     type: "bulletin.remove",
     bulletinId: roots.bulletins[0]!.id,
   });
-  roots = take(roots, { type: "tag.create", tagId: "stable" });
-  roots = take(roots, {
-    type: "tag.setDescription",
-    tagId: "stable",
-    description: "外部索引",
-  });
+  assert.equal(task(roots, a).workspace, "");
   roots = take(roots, {
     type: "task.setDescription",
     taskId: a,
@@ -842,9 +839,9 @@ function scenarios() {
   roots = take(roots, {
     type: "task.setWorkspace",
     taskId: a,
-    mode: "dir",
-    path: "D:\\repo",
+    workspace: "  D:\\repo/../workspace  ",
   });
+  assert.equal(task(roots, a).workspace, "  D:\\repo/../workspace  ");
   roots = take(roots, { type: "task.directive.post", taskId: a, text: "指示" });
   roots = take(roots, {
     type: "task.stage.setContract",
@@ -893,13 +890,14 @@ function scenarios() {
     "UNSUPPORTED",
   );
   roots = take(roots, proxy);
-  roots = take(
-    roots,
-    { type: "tag.attach", tagId: "stable", taskId: a },
-    worker("dev"),
+  reject(
+    apply(roots, envelope(roots), {
+      type: "task.setWorkspace",
+      taskId: a,
+      workspace: "",
+    }),
+    "TERMINAL",
   );
-  roots = take(roots, { type: "tag.detach", tagId: "stable", taskId: a });
-  take(roots, { type: "tag.remove", tagId: "stable" });
   for (const taskId of ["con.txt", "A", "a.", "../a", "a\\b"])
     reject(
       apply(s, envelope(s), { type: "task.create", taskId }),
@@ -1333,11 +1331,6 @@ const ops = [
   "propose",
   "review",
   "check",
-  "tag",
-  "attach",
-  "detach",
-  "remove-tag",
-  "tag-desc",
   "bulletin",
   "remove-bulletin",
   "name",
@@ -1364,7 +1357,6 @@ function materialize(s: State, x: Token): [Action, Actor] {
     x.mode < 5
       ? (st?.gates.find((g) => g.kind === x.op)?.id ?? x.gate)
       : x.gate;
-  const tagId = "tag";
   switch (x.op) {
     case "create":
       return [{ type: "task.create", taskId }, assistant];
@@ -1381,7 +1373,14 @@ function materialize(s: State, x: Token): [Action, Actor] {
         assistant,
       ];
     case "workspace":
-      return [{ type: "task.setWorkspace", taskId, mode: "none" }, assistant];
+      return [
+        {
+          type: "task.setWorkspace",
+          taskId,
+          workspace: x.mode < 3 ? "" : ` opaque:${x.mode}/../名称 `,
+        },
+        x.bad === 9 ? worker("dev") : assistant,
+      ];
     case "activate":
       return [{ type: "task.activate", taskId }, assistant];
     case "deactivate":
@@ -1484,19 +1483,6 @@ function materialize(s: State, x: Token): [Action, Actor] {
         { kind: "check" },
       ];
     }
-    case "tag":
-      return [{ type: "tag.create", tagId }, assistant];
-    case "attach":
-      return [{ type: "tag.attach", tagId, taskId }, assistant];
-    case "detach":
-      return [{ type: "tag.detach", tagId, taskId }, assistant];
-    case "remove-tag":
-      return [{ type: "tag.remove", tagId }, assistant];
-    case "tag-desc":
-      return [
-        { type: "tag.setDescription", tagId, description: "说明" },
-        assistant,
-      ];
     case "bulletin":
       return [{ type: "bulletin.post", text: "公告" }, assistant];
     case "remove-bulletin":
@@ -1701,13 +1687,13 @@ fc.assert(
   ),
   { numRuns: runs, seed, ...(path === undefined ? {} : { path }) },
 );
-assert.deepEqual(seenAccept.size, 30);
+assert.deepEqual(seenAccept.size, 25);
 assert.equal(directedRejections.size, 25);
 assert([...seenReject].every((code) => directedRejections.has(code)));
 console.log(
   `fast-check：种子=${seed}，序列=${runs}，逐条裁决=${atomics - randomStart}，批次=${batches}，拒绝批次=${failedBatches}`,
 );
 console.log(
-  `成功动作种类=${seenAccept.size}/30；定向断言拒绝码=${[...directedRejections].sort().join(",")}`,
+  `成功动作种类=${seenAccept.size}/25；定向断言拒绝码=${[...directedRejections].sort().join(",")}`,
 );
 console.log("全部断言通过");

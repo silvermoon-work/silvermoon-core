@@ -75,17 +75,6 @@ const rev = (min: number): Schema => ({
 const positive = rev(1);
 const rootRev = rev(0);
 const priority = oneOf("urgent", "high", "normal", "low");
-const workspace = (fields: Fields = {}) =>
-  union("mode", {
-    none: object({ ...fields, mode: oneOf("none") }),
-    dir: object({ ...fields, mode: oneOf("dir"), path: role }),
-    "git-worktree": object({
-      ...fields,
-      mode: oneOf("git-worktree"),
-      path: role,
-      baseRef: optional(role),
-    }),
-  });
 const resolution = union("kind", {
   "resolved-in": object({ kind: oneOf("resolved-in"), refTaskId: id }),
   "duplicate-to": object({ kind: oneOf("duplicate-to"), refTaskId: id }),
@@ -181,14 +170,6 @@ const actions = {
   }),
   "bulletin.post": action("bulletin.post", { text }),
   "bulletin.remove": action("bulletin.remove", { bulletinId }),
-  "tag.create": action("tag.create", { tagId: id }),
-  "tag.setDescription": action("tag.setDescription", {
-    tagId: id,
-    description: string,
-  }),
-  "tag.attach": action("tag.attach", { tagId: id, ...taskKey }),
-  "tag.detach": action("tag.detach", { tagId: id, ...taskKey }),
-  "tag.remove": action("tag.remove", { tagId: id }),
   "task.create": action("task.create", taskKey),
   "task.setTitle": action("task.setTitle", { ...taskKey, title: text }),
   "task.setDescription": action("task.setDescription", {
@@ -196,9 +177,9 @@ const actions = {
     description: string,
   }),
   "task.setPriority": action("task.setPriority", { ...taskKey, priority }),
-  "task.setWorkspace": workspace({
-    type: oneOf("task.setWorkspace"),
+  "task.setWorkspace": action("task.setWorkspace", {
     ...taskKey,
+    workspace: string,
   }),
   "task.activate": action("task.activate", taskKey),
   "task.deactivate": action("task.deactivate", { ...taskKey, reason: text }),
@@ -350,7 +331,7 @@ const task = object({
   title: string,
   description: string,
   priority,
-  workspace: workspace(),
+  workspace: string,
   rev: positive,
   updatedAtRev: positive,
   directives: array(message(directiveId)),
@@ -372,7 +353,6 @@ export const stateSchema = object({
     ),
   }),
   bulletins: array(message(bulletinId)),
-  tags: array(object({ id, description: string, taskIds: array(id) })),
   tasks: array(task),
 });
 
@@ -639,8 +619,6 @@ const queryFields = {
   "squad.get": {},
   "task.get": taskKey,
   "task.list": {},
-  "tag.get": { tagId: id },
-  "tag.list": {},
   "bulletin.get": { bulletinId },
   "bulletin.list": {},
   "task.directive.get": { ...taskKey, directiveId },
@@ -689,9 +667,6 @@ export const input = {
     generation,
     rev: rootRev,
     tasks: optional(array(id)),
-    tags: optional(
-      array(object({ id, description: string, taskIds: array(id) })),
-    ),
     bulletins: optional(array(message(bulletinId))),
   }),
 };

@@ -192,7 +192,7 @@ await test("Runtime tags and extension files remain L1-only and untouched by Cor
     { type: "tag.detach", taskId: "a", tagId: "x" },
     { type: "tag.remove", tagId: "x" },
   ])
-    await assert.rejects(core.apply({ ...auth, action } as Apply), {
+    await assert.rejects(core.apply({ ...auth, action } as unknown as Apply), {
       code: "INVALID_ARGUMENT",
     });
   await core.apply({ ...auth, action: create });
@@ -247,9 +247,27 @@ await test("opaque workspace roundtrips, remains Assistant-only and invalidates 
   assert.equal(task.rev, 8);
   assert.equal(task.updatedAtRev, 8);
   assert.equal(task.stages[0]?.activeSubmissionId, null);
-  assert.equal(task.stages[0]?.submissions[0]?.status, "superseded");
+  assert.equal(task.stages[0].submissions[0]?.status, "superseded");
   await core.apply({ ...auth, action: { ...key, workspace: "" } });
   assert.equal((await core.query(query)).workspace, "");
+});
+await test("missing workspace or a legacy workspace record is corrupt, not migrated", async () => {
+  const { core, seed } = fixture();
+  await core.apply({ ...auth, action: create });
+  const { base64 } = await core.query({
+    type: "read",
+    path: "tasks/a/task.json",
+  });
+  const record = JSON.parse(Buffer.from(base64, "base64").toString()) as Record<
+    string,
+    unknown
+  >;
+  for (const workspace of [undefined, { mode: "none" }]) {
+    seed("tasks/a/task.json", { ...record, workspace });
+    await assert.rejects(core.query({ type: "task.get", taskId: "a" }), {
+      code: "CORRUPT_STATE",
+    });
+  }
 });
 
 await test("public collection queries and changed file CIDs reflect their own step", async () => {
@@ -259,8 +277,8 @@ await test("public collection queries and changed file CIDs reflect their own st
     operations: [
       write({ type: "bulletin.post", text: "one" }),
       read({ type: "bulletin.get", bulletinId: "bul-1" }),
-      write({ type: "tag.create", tagId: "x" }),
-      read({ type: "tag.get", tagId: "x" }),
+      write({ type: "bulletin.remove", bulletinId: "bul-1" }),
+      read({ type: "bulletin.list" }),
       read({ type: "stat", path: "squad.json" }),
       read({ type: "list", path: "" }),
       write(create),
@@ -270,7 +288,7 @@ await test("public collection queries and changed file CIDs reflect their own st
     ],
   });
   assert.deepEqual(results[0], { id: "bul-1", text: "one", atRev: 1 });
-  assert.deepEqual(results[1], { id: "x", description: "", taskIds: [] });
+  assert.deepEqual(results[1], []);
   const stat = results[2],
     page = results[3];
   assert(stat && "cid" in stat && page && "next" in page);
@@ -339,12 +357,12 @@ await test("directory answers equal real IPAB commits; read only the directory C
   });
   const fileCids = [
     [
-      "bafybeieh4whc5yrzejmoqwhz5rcip44iuvb2oecdstvkiy3awfotz5isty",
-      "bafybeia2obrmkakszpjpvn4gpucl7lsikeb4hmfsqbazwg32rem6c67lvu",
+      "bafybeia4amlsdideawcibei766nq72v6hxfntr6mb3s3hn5xacrvj6rmze",
+      "bafybeif7weavnhcq5cwdrlazjazpiud7ljjaky2ezkv5fmjth2yt5yb5le",
     ],
     [
-      "bafybeif62khgk5cg3an5edbhdvd7hc3sbugptgyqkk75pf4k44kcbeqpgi",
-      "bafybeicacczsvfwjx6htqe7tsnyhmds2tzxyx6s65rgrflkm6tl2atxl44",
+      "bafybeigeeqbsqrlhfmvih2v64xuepsfsdie44z7rzhhcdogx4lfyia367i",
+      "bafybeibnew5scfzihxc5gdp7qjsjjf2hianirilvdiyt3j7exrxhgu3wi4",
     ],
   ];
   host.uploadFile = (bytes) => {
@@ -386,7 +404,7 @@ await test("directory answers equal real IPAB commits; read only the directory C
   });
   assert.deepEqual(one, {
     kind: "directory",
-    cid: "bafybeibvqaaznqnuxskg22pdualkfcst2h7ckfcncfyso3di2z2oulwmpe",
+    cid: "bafybeia75ecys3yywtklkwmx3rbwsc57atauv7qi2ekg5yjmgoisezp4ym",
   });
   assert.deepEqual(top, {
     entries: [
@@ -400,7 +418,7 @@ await test("directory answers equal real IPAB commits; read only the directory C
       {
         name: "tasks",
         kind: "directory",
-        cid: "bafybeiemkkpkrsqaxclvtvbn65z5i5nf2psg56g43mitcp4icqcsjvnuky",
+        cid: "bafybeiayoge2igqzw7jifog4x6rr7agjfj4htix7wdgta5cwub5zhh2reu",
       },
     ],
     next: null,
@@ -410,7 +428,7 @@ await test("directory answers equal real IPAB commits; read only the directory C
       {
         name: "a",
         kind: "directory",
-        cid: "bafybeidqbctveoyxfjqr6zjzeeohzmssadnb5gktfe53ftbhbdow3l6xme",
+        cid: "bafybeiacvygyaygzoiymslyxdmxgsugzwilc2x2zdfky4doxo2bapjiwem",
       },
     ],
     next: null,
@@ -421,7 +439,7 @@ await test("directory answers equal real IPAB commits; read only the directory C
   });
   assert.deepEqual(two, {
     kind: "directory",
-    cid: "bafybeiceazuln6ib55lflqtak6desxt5k43l7yrh4cxlmxcb27apuk5tja",
+    cid: "bafybeifef3w7dplhohjvnuxxwlwhjkrjunnvb2puf7ys6ct4zp5ujb2ddq",
   });
   assert.equal(calls.commits, 1);
   assert.equal(requests, 1);
@@ -514,8 +532,16 @@ for (const v of vectors)
     } else assert.deepEqual(await result, v.result);
     assert.deepEqual(await core.query(get), v.final);
     assert.equal(calls.commits, v.error || v.method === "query" ? 0 : 1);
-    for (const type of ["task.list", "tag.list", "bulletin.list"] as const)
-      assert.deepEqual(await core.query({ type }), []);
+    const last =
+      v.method === "batch" ? (v.params as Batch).operations.at(-1) : undefined;
+    const tasks =
+      last?.kind === "query" &&
+      last.query.type === "task.list" &&
+      Array.isArray(v.result)
+        ? (v.result.at(-1) as unknown)
+        : [];
+    assert.deepEqual(await core.query({ type: "task.list" }), tasks);
+    assert.deepEqual(await core.query({ type: "bulletin.list" }), []);
   });
 await test("pinned L1 reads, pagination, isolation and missing paths", async () => {
   const { core, calls } = fixture();
@@ -592,12 +618,12 @@ await test("whole batch retries discard earlier answers, never cross generations
 await test("independent concurrent overlays cannot lose a write", async () => {
   const { core } = fixture();
   await Promise.all(
-    ["z", "a"].map((tagId) =>
-      core.apply({ ...auth, action: { type: "tag.create", tagId } }),
+    ["z", "a"].map((taskId) =>
+      core.apply({ ...auth, action: { type: "task.create", taskId } }),
     ),
   );
   assert.deepEqual(
-    (await core.query({ type: "tag.list" })).map((t) => t.id),
+    (await core.query({ type: "task.list" })).map((t) => t.id),
     ["a", "z"],
   );
   assert.equal((await core.query(get)).rev, 2);
@@ -621,7 +647,7 @@ await test("read own writes and freeze nested answers; sparse task access", asyn
     description: "",
     priority: "normal",
     status: "backlog",
-    workspace: { mode: "none" },
+    workspace: "",
     directives: [],
     stages: [],
     andon: null,
@@ -680,7 +706,7 @@ await test("exact input, trusted identity, damaged storage and overflow", async 
       code: "INVALID_ARGUMENT",
     });
   await assert.rejects(
-    core.apply({ ...worker, action: { type: "tag.create", tagId: "x" } }),
+    core.apply({ ...worker, action: { type: "bulletin.post", text: "x" } }),
     { code: "FORBIDDEN" },
   );
   await assert.rejects(

@@ -146,20 +146,6 @@
       },
       "required": ["id", "text", "atRev"]
     },
-    "Tag": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "id": { "$ref": "#/definitions/Id" },
-        "description": { "type": "string" },
-        "taskIds": {
-          "type": "array",
-          "items": { "$ref": "#/definitions/Id" },
-          "uniqueItems": true
-        }
-      },
-      "required": ["id", "description", "taskIds"]
-    },
     "Task": {
       "type": "object",
       "additionalProperties": false,
@@ -175,35 +161,7 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
-        "workspace": {
-          "oneOf": [
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": { "mode": { "enum": ["none"] } },
-              "required": ["mode"]
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "mode": { "enum": ["dir"] },
-                "path": { "type": "string", "pattern": "\\S" }
-              },
-              "required": ["mode", "path"]
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "mode": { "enum": ["git-worktree"] },
-                "path": { "type": "string", "pattern": "\\S" },
-                "baseRef": { "type": "string", "pattern": "\\S" }
-              },
-              "required": ["mode", "path"]
-            }
-          ]
-        },
+        "workspace": { "type": "string" },
         "andon": {
           "oneOf": [
             {
@@ -463,54 +421,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "type": { "const": "tag.create" },
-            "tagId": { "$ref": "#/definitions/Id" }
-          },
-          "required": ["type", "tagId"]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "type": { "const": "tag.setDescription" },
-            "tagId": { "$ref": "#/definitions/Id" },
-            "description": { "type": "string" }
-          },
-          "required": ["type", "tagId", "description"]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "type": { "const": "tag.attach" },
-            "tagId": { "$ref": "#/definitions/Id" },
-            "taskId": { "$ref": "#/definitions/Id" }
-          },
-          "required": ["type", "tagId", "taskId"]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "type": { "const": "tag.detach" },
-            "tagId": { "$ref": "#/definitions/Id" },
-            "taskId": { "$ref": "#/definitions/Id" }
-          },
-          "required": ["type", "tagId", "taskId"]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "type": { "const": "tag.remove" },
-            "tagId": { "$ref": "#/definitions/Id" }
-          },
-          "required": ["type", "tagId"]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
             "type": { "const": "task.create" },
             "taskId": { "$ref": "#/definitions/Id" }
           },
@@ -552,32 +462,9 @@
           "properties": {
             "type": { "const": "task.setWorkspace" },
             "taskId": { "$ref": "#/definitions/Id" },
-            "mode": { "enum": ["none"] }
+            "workspace": { "type": "string" }
           },
-          "required": ["type", "taskId", "mode"]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "type": { "const": "task.setWorkspace" },
-            "taskId": { "$ref": "#/definitions/Id" },
-            "mode": { "enum": ["dir"] },
-            "path": { "type": "string", "pattern": "\\S" }
-          },
-          "required": ["type", "taskId", "mode", "path"]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "type": { "const": "task.setWorkspace" },
-            "taskId": { "$ref": "#/definitions/Id" },
-            "mode": { "enum": ["git-worktree"] },
-            "path": { "type": "string", "pattern": "\\S" },
-            "baseRef": { "type": "string", "pattern": "\\S" }
-          },
-          "required": ["type", "taskId", "mode", "path"]
+          "required": ["type", "taskId", "workspace"]
         },
         {
           "type": "object",
@@ -1034,21 +921,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "type": { "const": "tag.get" },
-            "tagId": { "$ref": "#/definitions/Id" }
-          },
-          "required": ["type", "tagId"]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": { "type": { "const": "tag.list" } },
-          "required": ["type"]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
             "type": { "const": "task.get" },
             "taskId": { "$ref": "#/definitions/Id" }
           },
@@ -1232,8 +1104,6 @@
         { "$ref": "#/definitions/squad.getResult" },
         { "$ref": "#/definitions/bulletin.getResult" },
         { "$ref": "#/definitions/bulletin.listResult" },
-        { "$ref": "#/definitions/tag.getResult" },
-        { "$ref": "#/definitions/tag.listResult" },
         { "$ref": "#/definitions/task.getResult" },
         { "$ref": "#/definitions/task.listResult" },
         { "$ref": "#/definitions/task.directive.getResult" },
@@ -1298,11 +1168,6 @@
     "bulletin.listResult": {
       "type": "array",
       "items": { "$ref": "#/definitions/Bulletin" }
-    },
-    "tag.getResult": { "$ref": "#/definitions/Tag" },
-    "tag.listResult": {
-      "type": "array",
-      "items": { "$ref": "#/definitions/Tag" }
     },
     "task.getResult": { "$ref": "#/definitions/Task" },
     "task.listResult": {

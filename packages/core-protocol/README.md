@@ -28,16 +28,19 @@ Squad、根 CID、版本、方法名或请求 ID。不同实例可以共享 Host
 | `apply` | `Apply`：`actor`、`expectedGeneration`、`action`             | `ApplyResult`，即 `null`                             |
 | `batch` | `Batch`：非空 `operations`，含写入才携带同一对身份与世代字段 | `BatchResult`，仅含按查询顺序排列的答案，纯写为 `[]` |
 
-例如下面是 `batch` 的**参数本身**。成功返回
-`[{"id":"release","description":"","taskIds":[]}]`。
+例如下面是 `batch` 的**参数本身**。从版本 0 开始时成功返回
+`[{"id":"bul-1","text":"发布","atRev":1}]`。
 
 ```json
 {
   "actor": { "kind": "assistant" },
   "expectedGeneration": "11111111-1111-4111-8111-111111111111",
   "operations": [
-    { "kind": "apply", "action": { "type": "tag.create", "tagId": "release" } },
-    { "kind": "query", "query": { "type": "tag.get", "tagId": "release" } }
+    { "kind": "apply", "action": { "type": "bulletin.post", "text": "发布" } },
+    {
+      "kind": "query",
+      "query": { "type": "bulletin.get", "bulletinId": "bul-1" }
+    }
   ]
 }
 ```
@@ -59,12 +62,14 @@ L1 只读当前 Squad 内的相对路径，分隔符为 `/`，不解析 URI。`s
 反斜杠及越界链接。与交付物引用不同，原始读取可以访问 `task.json` 等元数据。
 
 L2 的 `squad.get` 读取当前小队。以下每种客体都有 `get` 与 `list`：
-`bulletin`、`tag`、`task`、`task.directive`、`task.stage`、`task.stage.gate`、
+`bulletin`、`task`、`task.directive`、`task.stage`、`task.stage.gate`、
 `task.stage.submission`。`list` 只提供父级 ID，`get` 另需本级 ID。
 阶段按契约顺序，公告、指示、提交按版本升序，其他集合按 ASCII ID 升序。
 空集合返回 `[]`，目标或父级不存在则 `NOT_FOUND`。签收记录按 `gateId` 索引在
 `Submission.attestations`
 中，不是独立客体。暂不定义通用投影语言、L3 或调度策略。
+标签由 Runtime 自行维护在 `tags/`，不属于 Core 客体、权限或过滤条件。
+这些文件与其他扩展文件可按 L1 通用路径规则读取，Core 不写入它们。
 
 ## 状态转换和权限
 
@@ -76,8 +81,7 @@ L2 的 `squad.get` 读取当前小队。以下每种客体都有 `get` 与 `list
 | ----------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `squad`                 | `setName`、`setDescription`                                      | 只改变小队元数据                                                                                                    |
 | `bulletin`              | `post`、`remove`                                                 | 新 ID 为 `bul-<rev>`，不使任务失效                                                                                  |
-| `tag`                   | `create`、`setDescription`、`attach`、`detach`、`remove`         | 外部索引，关联和解除幂等；Worker 也可关联终态或非终态任务                                                           |
-| `task`                  | `create`、`setTitle`、`setDescription`                           | Worker 也可执行；创建空白 backlog，默认 normal、无工作区；改描述使在途提交失效                                      |
+| `task`                  | `create`、`setTitle`、`setDescription`                           | Worker 也可执行；创建空白 backlog，默认 normal、工作区为空串；改描述使在途提交失效                                  |
 | `task`                  | `setPriority`、`setWorkspace`、`activate`、`deactivate`、`close` | 激活须有标题和阶段；暂停、换工作区使在途提交失效；关闭清除安灯并记录原因与处置，引用须存在且非自身                  |
 | `task`                  | `raiseAndon`、`resolveAndon`                                     | 仅 Worker 或 Runner 可在当前阶段按 `expectedTaskRev` 停线；Assistant 按 `expectedAndonRev` 复线并作废停线前在途提交 |
 | `task.directive`        | `post`                                                           | 只追加 `dir-<rev>`，使在途提交失效                                                                                  |
@@ -85,6 +89,11 @@ L2 的 `squad.get` 读取当前小队。以下每种客体都有 `get` 与 `list
 | `task.stage.gate`       | `add`、`remove`                                                  | 添加使本阶段及下游失效；删除保留活跃提交与已有签收，重新判定共识                                                    |
 | `task.stage.submission` | `propose`                                                        | 仅指定 Worker 提案，检查 `expectedTaskRev`，无活跃提交才能新建，提交 ID 为本步版本，前驱为该阶段上一轮              |
 | `task.stage.submission` | `review`、`check`                                                | 前者仅匹配角色的 Worker 或代用户确认的 Assistant，后者仅 Check；必须匹配活跃提交及未签收的同类门禁                  |
+
+`Task.workspace` 是必填的不透明字符串，初值为 `""`。仅 Assistant 可调用
+`{"type":"task.setWorkspace","taskId":"demo","workspace":"原文"}`，也可以用空串清空。
+Core 不解析、不裁剪、不规范化该值，也不以它访问文件系统。旧对象形式与
+`mode`、`path`、`baseRef` 字段均不接受。
 
 终态 `completed`、`closed` 禁止任何 `task.*`
 写入。仅 active、无安灯任务的首个未共识阶段
@@ -131,7 +140,8 @@ Gate 只等待其他任务的不可逆终态，新增时拒绝依赖环；不被
 [向量](vectors.json) 的 `method`
 仅用于测试驱动分派，不进入请求。每例从独立的空 Squad
 开始，`initial`、`final` 是 `squad.get`
-的值，其他集合应保持为空。比较成功值或错误码及
+的值。若成功批次以 `task.list`
+结尾，其末个答案也是最终任务集合；其余用例的任务集合和所有用例的公告集合应保持为空。比较成功值或错误码及
 步骤号，再比较最终状态。当前仓库检查向量与 Schema 的一致性；执行状态转换需另接 Core。
 
 在仓库根目录修改 `scripts/lib/core-protocol.mjs`，执行

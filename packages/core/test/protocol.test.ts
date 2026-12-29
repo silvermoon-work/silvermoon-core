@@ -460,7 +460,7 @@ void test("batch validation is sequential and atomic while standalone codecs val
   });
   const input = {
     ...envelope,
-    actions: [{ type: "tag.create", tagId: "label" }, { type: "unfinished" }],
+    actions: [{ type: "bulletin.post", text: "label" }, { type: "unfinished" }],
   };
   const error = {
     ok: false,
@@ -470,7 +470,7 @@ void test("batch validation is sequential and atomic while standalone codecs val
   };
   assert.deepEqual(decodeBatch(JSON.stringify(input)), error);
   assert.deepEqual(applyBatch(s, input as never), error);
-  assert.deepEqual(s.tags, []);
+  assert.deepEqual(s.bulletins, []);
   assert.deepEqual(
     applyBatch(s, { ...envelope, expectedGeneration: older, actions }),
     { ok: false, code: "STALE" },
@@ -690,7 +690,7 @@ void test("damaged loaded states fail closed, before attempting to interpret the
     },
     { ...s, tasks: [...s.tasks, t] },
     { ...s, bulletins: [{ id: "bul-2", atRev: 3, text: "bad" }] },
-    { ...s, tags: [{ id: "tag", description: "", taskIds: ["missing"] }] },
+    edit({ directives: [{ id: "dir-1", text: "bad", atRev: t.rev + 1 }] }),
     edit({ status: "closed" }),
     edit({ status: "completed" }),
     edit({ title: " " }),

@@ -2,7 +2,8 @@
 
 `@silvermoon-ai/core` 是 TypeScript 进程内库。ESM 包根导出 `SilvermoonCore`、
 `CoreError`、`abiVersion`（`0.1.0`）及协议类型。方法接收参数本身，异步返回 JSON
-值或抛出 `CoreError`，没有 RPC 信封。完整的 30 个 Action、18 个 Query、
+值或抛出
+`CoreError`，没有 RPC 信封。完整的 25 个 Action、16 个 Query（3 个 L1、13 个 L2）、
 返回值、权限和错误码见[公开协议](../core-protocol/README.md)。不提供旧快照 API 或 L3 调度接口。
 
 ```ts
@@ -42,13 +43,21 @@ async function example(host: WorkbenchClient) {
 - 可信管理层负责初始化：在 Squad 下绑定 UTF-8 `squad.json`，
   如
   `{"generation":"11111111-1111-4111-8111-111111111111","rev":0,"name":"示例","description":""}`。
-  Core 不将缺失或损坏的账本静默初始化。后续该文件还维护 `tasks`（ID 数组）、
-  `tags` 和 `bulletins`；`tasks/<id>/task.json`
+  Core 不将缺失或损坏的账本静默初始化。后续该文件还维护 `tasks`（ID 数组）
+  和 `bulletins`；`tasks/<id>/task.json`
   保存内部任务记录，包括历史签收主体和版本。
   L1 返回存储字节，L2 投影才是公开模型，例如 `attestations` 按 `gateId` 索引。
   任务点查仅读目标和不变量需要的依赖；任务写入为验证依赖图和传播终态读取全部任务元数据，
   不下载交付物正文。缺失索引目标、重复 JSON 键或违反不变量的记录报
   `CORRUPT_STATE`。
+- Runtime 独立维护 `tags/`；Core 不维护标签索引，不提供标签动作、查询或过滤。
+  提交只绑定 `squad.json`
+  与变更的任务元数据，不覆盖标签和其他扩展文件。L1 仍可按通用规则读取它们。
+- `Task.workspace` 必填，初值为空串。仅 Assistant 可通过
+  `{ type: "task.setWorkspace", taskId, workspace }`
+  写入不透明字符串。Core 原样保存，
+  不作路径解析或文件系统访问；写入刷新执行版本，使在途提交失效。不兼容旧工作区对象或旧
+  `squad.json` 的 `tags` 字段。
 - **两参数构造仅用于已认证的进程内调用**。Host 不提供业务主体认证；不得转发外部自报的
   `actor`、代理确认或提案。对接外部请求时，先验证原始 JSON（含重复键）、会话与授权，
   用认证结果构造请求，并可在构造时注入 `authorize(actor)` 与当前会话绑定，返回非

@@ -52,7 +52,6 @@ function invalidate(
 }
 function allowed(a: Action, actor: Actor) {
   switch (a.type) {
-    case "tag.attach":
     case "task.create":
     case "task.setTitle":
     case "task.setDescription":
@@ -92,8 +91,6 @@ export function step(
   if (!Number.isSafeInteger(rev)) return fail("REV_EXHAUSTED");
   const t =
     "taskId" in a ? state.tasks.find((t) => t.id === a.taskId) : undefined;
-  const tag =
-    "tagId" in a ? state.tags.find((t) => t.id === a.tagId) : undefined;
   if (a.type === "task.create" && t) return fail("ALREADY_EXISTS");
   if ("taskId" in a && a.type !== "task.create" && !t) return fail("NOT_FOUND");
   if (t && a.type.startsWith("task.") && terminal(t.status))
@@ -124,25 +121,6 @@ export function step(
       state.bulletins.splice(i, 1);
       break;
     }
-    case "tag.create":
-      if (tag) return fail("ALREADY_EXISTS");
-      if (!perform) return;
-      state.tags.push({ id: a.tagId, description: "", taskIds: [] });
-      break;
-    case "tag.setDescription":
-    case "tag.attach":
-    case "tag.detach":
-    case "tag.remove":
-      if (!tag) return fail("NOT_FOUND");
-      if (!perform) return;
-      if (a.type === "tag.setDescription") tag.description = a.description;
-      if (a.type === "tag.attach" && !tag.taskIds.includes(a.taskId))
-        tag.taskIds.push(a.taskId);
-      if (a.type === "tag.detach")
-        tag.taskIds = tag.taskIds.filter((id) => id !== a.taskId);
-      if (a.type === "tag.remove")
-        state.tags = state.tags.filter((x) => x !== tag);
-      break;
     case "task.create":
       if (!perform) return;
       state.tasks.push({
@@ -151,7 +129,7 @@ export function step(
         title: "",
         description: "",
         priority: "normal",
-        workspace: { mode: "none" },
+        workspace: "",
         rev,
         updatedAtRev: rev,
         stages: [],
@@ -176,16 +154,7 @@ export function step(
       break;
     case "task.setWorkspace": {
       if (!perform) return;
-      t!.workspace =
-        a.mode === "none"
-          ? { mode: a.mode }
-          : a.mode === "dir"
-            ? { mode: a.mode, path: a.path }
-            : {
-                mode: a.mode,
-                path: a.path,
-                ...(a.baseRef !== undefined ? { baseRef: a.baseRef } : {}),
-              };
+      t!.workspace = a.workspace;
       invalidate(t!, a, rev, 0);
       break;
     }

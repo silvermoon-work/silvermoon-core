@@ -17,10 +17,7 @@ export type DeepReadonly<T> = T extends object
 export type Terminal = "completed" | "closed";
 export type Status = "backlog" | "active" | Terminal;
 export type Priority = "urgent" | "high" | "normal" | "low";
-export type Workspace =
-  | { mode: "none" }
-  | { mode: "dir"; path: string }
-  | { mode: "git-worktree"; path: string; baseRef?: string };
+export type Workspace = string;
 export type Resolution =
   | { kind: "resolved-in" | "duplicate-to"; refTaskId: string }
   | { kind: "wont-fix" | "obsolete" };
@@ -60,16 +57,11 @@ type Actions = {
   "squad.setDescription": { description: string };
   "bulletin.post": { text: string };
   "bulletin.remove": { bulletinId: string };
-  "tag.create": { tagId: string };
-  "tag.setDescription": { tagId: string; description: string };
-  "tag.attach": { tagId: string } & TaskKey;
-  "tag.detach": { tagId: string } & TaskKey;
-  "tag.remove": { tagId: string };
   "task.create": TaskKey;
   "task.setTitle": TaskKey & { title: string };
   "task.setDescription": TaskKey & { description: string };
   "task.setPriority": TaskKey & { priority: Priority };
-  "task.setWorkspace": TaskKey & Workspace;
+  "task.setWorkspace": TaskKey & { workspace: Workspace };
   "task.activate": TaskKey;
   "task.deactivate": TaskKey & { reason: string };
   "task.close": TaskKey & { resolution: Resolution; reason: string };
@@ -152,7 +144,6 @@ export type State = {
   };
   tasks: Task[];
   bulletins: Message[];
-  tags: { id: string; description: string; taskIds: string[] }[];
 };
 export type Code =
   | "STALE"

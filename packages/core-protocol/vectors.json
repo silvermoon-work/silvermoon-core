@@ -1,5 +1,108 @@
 [
   {
+    "name": "任务工作区从空串开始，写后保留原文并推进执行版本",
+    "initial": {
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "name": "示例",
+      "description": "",
+      "rev": 0
+    },
+    "method": "batch",
+    "params": {
+      "actor": { "kind": "assistant" },
+      "expectedGeneration": "11111111-1111-4111-8111-111111111111",
+      "operations": [
+        {
+          "kind": "apply",
+          "action": { "type": "task.create", "taskId": "demo" }
+        },
+        { "kind": "query", "query": { "type": "task.get", "taskId": "demo" } },
+        {
+          "kind": "apply",
+          "action": {
+            "type": "task.setWorkspace",
+            "taskId": "demo",
+            "workspace": "  runtime://示例/../工作区  "
+          }
+        },
+        { "kind": "query", "query": { "type": "task.list" } }
+      ]
+    },
+    "result": [
+      {
+        "id": "demo",
+        "title": "",
+        "description": "",
+        "status": "backlog",
+        "priority": "normal",
+        "rev": 1,
+        "updatedAtRev": 1,
+        "workspace": "",
+        "andon": null,
+        "lastInvalidation": null,
+        "directives": [],
+        "stages": []
+      },
+      [
+        {
+          "id": "demo",
+          "title": "",
+          "description": "",
+          "status": "backlog",
+          "priority": "normal",
+          "rev": 2,
+          "updatedAtRev": 2,
+          "workspace": "  runtime://示例/../工作区  ",
+          "andon": null,
+          "lastInvalidation": { "atRev": 2, "reason": "task.setWorkspace" },
+          "directives": [],
+          "stages": []
+        }
+      ]
+    ],
+    "final": {
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "name": "示例",
+      "description": "",
+      "rev": 2
+    }
+  },
+  {
+    "name": "Worker 无权设置工作区，整批撤销",
+    "initial": {
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "name": "示例",
+      "description": "",
+      "rev": 0
+    },
+    "method": "batch",
+    "params": {
+      "actor": { "kind": "worker", "role": "dev" },
+      "expectedGeneration": "11111111-1111-4111-8111-111111111111",
+      "operations": [
+        {
+          "kind": "apply",
+          "action": { "type": "task.create", "taskId": "demo" }
+        },
+        {
+          "kind": "apply",
+          "action": {
+            "type": "task.setWorkspace",
+            "taskId": "demo",
+            "workspace": ""
+          }
+        }
+      ]
+    },
+    "error": { "code": "FORBIDDEN", "message": "无权设置工作区", "index": 1 },
+    "final": {
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "name": "示例",
+      "description": "",
+      "rev": 0
+    }
+  },
+  {
     "name": "单次查询不推进版本",
     "initial": {
       "name": "旧名",
