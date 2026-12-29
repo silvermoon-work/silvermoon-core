@@ -209,6 +209,124 @@ await test("public collection queries and changed file CIDs reflect their own st
   );
   assert.equal(calls.commits, 1);
 });
+await test("directory answers equal real IPAB commits; read only the directory CAR prefix", async () => {
+  const { host, tree, calls, core } = fixture({ ...initial, name: "demo" });
+  const root = "bafybeigudyp54s4h4sup4maocb7tk4nmyhhu6yx6eyl3gcgx2rrq4ybcj4";
+  const assets = "bafybeib77abr6s56j46ozpj5ndimuzfg4tdlwoixhnu76zjcyssubpnjni";
+  tree.set(squad, root);
+  tree.set(squad + "/assets", assets);
+  // Kernel 0.3.1-rc.1: initial squad.json and assets/bin containing 1 MiB of zeros.
+  const prefix = Buffer.from(
+    "3aa265726f6f747381d82a58250001701220d41e1fde4b87e4a8fe300e107f3571acc1cf4f62fe2617b308d7d4630e60224f6776657273696f6e01930101701220d41e1fde4b87e4a8fe300e107f3571acc1cf4f62fe2617b308d7d4630e60224f12320a24017012203ff8031f4bbe4f3cecbd3d68d0ca64a6e4c6bb39173b69ff6522c4a540bda96a12066173736574731885824012350a240170122085b9e78f9da6068153d147652b68db540465053640fecc67f6234310b1659fbe120a73717561642e6a736f6e1890010a020801",
+    "hex",
+  );
+  let requests = 0;
+  Object.assign(host, {
+    downloadCar({ target }: { target: Target }) {
+      requests++;
+      assert.deepEqual(target, { root, path: "/" });
+      return Promise.resolve({
+        rootCid: root,
+        nodeCid: root,
+        stream: {
+          async *[Symbol.asyncIterator]() {
+            for (const b of prefix)
+              yield await Promise.resolve(Uint8Array.of(b));
+            assert.fail("payload requested");
+          },
+        },
+      });
+    },
+  });
+  const fileCids = [
+    [
+      "bafybeieh4whc5yrzejmoqwhz5rcip44iuvb2oecdstvkiy3awfotz5isty",
+      "bafybeia2obrmkakszpjpvn4gpucl7lsikeb4hmfsqbazwg32rem6c67lvu",
+    ],
+    [
+      "bafybeif62khgk5cg3an5edbhdvd7hc3sbugptgyqkk75pf4k44kcbeqpgi",
+      "bafybeicacczsvfwjx6htqe7tsnyhmds2tzxyx6s65rgrflkm6tl2atxl44",
+    ],
+  ];
+  host.uploadFile = (bytes) => {
+    const file = JSON.parse(new TextDecoder().decode(bytes)) as {
+      rev: number;
+      updatedAtRev?: number;
+    };
+    const cid =
+      fileCids[(file.updatedAtRev ?? file.rev) - 1]![
+        file.updatedAtRev ? 1 : 0
+      ]!;
+    return Promise.resolve({ cid, protectedUntil: "1" });
+  };
+  host.content.commit = ({ changes, expectedHead }) => {
+    calls.commits++;
+    assert.equal(expectedHead, "ba");
+    assert.deepEqual(
+      changes.map((c) => c.cid),
+      fileCids[1],
+    );
+    return Promise.resolve({
+      previousHead: "ba",
+      headCid: "bnext",
+      cursor: "2",
+    });
+  };
+  const [one, top, more, child, leaf, two] = await core.batch({
+    ...auth,
+    operations: [
+      write(create),
+      read({ type: "stat", path: "" }),
+      read({ type: "list", path: "", limit: 2 }),
+      read({ type: "list", path: "", after: "squad.json" }),
+      read({ type: "list", path: "tasks" }),
+      read({ type: "list", path: "tasks/a" }),
+      write({ type: "task.setTitle", taskId: "a", title: "new" }),
+      read({ type: "stat", path: "" }),
+    ],
+  });
+  assert.deepEqual(one, {
+    kind: "directory",
+    cid: "bafybeibvqaaznqnuxskg22pdualkfcst2h7ckfcncfyso3di2z2oulwmpe",
+  });
+  assert.deepEqual(top, {
+    entries: [
+      { name: "assets", kind: "directory", cid: assets },
+      { name: "squad.json", kind: "file", cid: fileCids[0]![0] },
+    ],
+    next: "squad.json",
+  });
+  assert.deepEqual(more, {
+    entries: [
+      {
+        name: "tasks",
+        kind: "directory",
+        cid: "bafybeiemkkpkrsqaxclvtvbn65z5i5nf2psg56g43mitcp4icqcsjvnuky",
+      },
+    ],
+    next: null,
+  });
+  assert.deepEqual(child, {
+    entries: [
+      {
+        name: "a",
+        kind: "directory",
+        cid: "bafybeidqbctveoyxfjqr6zjzeeohzmssadnb5gktfe53ftbhbdow3l6xme",
+      },
+    ],
+    next: null,
+  });
+  assert.deepEqual(leaf, {
+    entries: [{ name: "task.json", kind: "file", cid: fileCids[0]![1] }],
+    next: null,
+  });
+  assert.deepEqual(two, {
+    kind: "directory",
+    cid: "bafybeiceazuln6ib55lflqtak6desxt5k43l7yrh4cxlmxcb27apuk5tja",
+  });
+  assert.equal(calls.commits, 1);
+  assert.equal(requests, 1);
+});
 await test("bad index, missing parents, unsafe identities, bounded retries and storage failures", async () => {
   const { host, core, seed, calls } = fixture();
   for (const path of ["", "/", "/a/../b", "/a//b", "a"])
